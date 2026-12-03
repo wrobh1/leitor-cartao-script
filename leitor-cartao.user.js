@@ -2,7 +2,7 @@
 // @name         Leitor de Cartão-Resposta (Prova Fácil)
 // @homepage     https://github.com/wrobh1/leitor-cartao-script
 // @namespace    local.leitor.cartao
-// @version      2.9
+// @version      3.0
 // @updateURL    https://raw.githubusercontent.com/wrobh1/leitor-cartao-script/main/leitor-cartao.user.js
 // @downloadURL  https://raw.githubusercontent.com/wrobh1/leitor-cartao-script/main/leitor-cartao.user.js
 // @description  Lê as bolinhas do cartão-resposta (nominal e não nominal) e da lista de presença e marca/confere/corrige os checkboxes automaticamente.
@@ -522,14 +522,18 @@
     const ref = rowMax[Math.floor(rowMax.length * 0.7)] || 0;
     const T = Math.min(0.3, Math.max(0.12, 0.45 * ref));
 
+    // Limite para "marca fraca/parcial": acima do tom normal das bolinhas vazias desse cartão
+    const vazias = [].concat(...questions.map(x => x.scores)).filter(s => s < T).sort((a, b) => a - b);
+    const base = vazias.length ? vazias[vazias.length >> 1] : 0;
+    const TF = Math.min(T, Math.max(0.08, base + 0.06));
+
+    // Toda marca identificada entra em "marked". Se houver mais de uma, ou se a única for fraca,
+    // a questão é marcada no gabarito mesmo assim e sinalizada para validação.
     for (const x of questions) {
-      const idx = x.scores.map((_, i) => i).sort((a, b) => x.scores[b] - x.scores[a]);
-      const top = x.scores[idx[0]], second = x.scores[idx[1]] || 0;
-      if (top < T) { x.status = 'blank'; x.chosen = null; }
-      else if (second >= T) {
-        if (top >= second * 1.6) { x.status = 'erasure'; x.chosen = idx[0]; }
-        else { x.status = 'double'; x.chosen = null; x.marked = idx.filter(i => x.scores[i] >= T).sort((a, b) => a - b); }
-      } else { x.status = 'ok'; x.chosen = idx[0]; }
+      x.marked = x.scores.map((s, i) => (s >= TF ? i : -1)).filter(i => i >= 0);
+      if (!x.marked.length) x.status = 'blank';
+      else if (x.marked.length > 1) x.status = 'multi';
+      else x.status = x.scores[x.marked[0]] >= T ? 'ok' : 'faint';
     }
     return { ok: true, questions, T, D: best.D, blocks: best.blocks.length, W, H, dbg };
   }
@@ -617,6 +621,27 @@
     set('background-color', bg);
     set('box-shadow', 'inset 10px 0 0 ' + color + ', 0 0 0 4px ' + color + '66');
     set('border-radius', '4px');
+  }
+
+  const precisaValidar = x => x.status === 'multi' || x.status === 'faint';
+  const juntar = l => l.join(' e ');
+  const letrasCartao = x => x.marked.map(i => LETRAS[i]);
+
+  // Explica por que a questão precisa ser validada
+  function motivo(x) {
+    if (x.status === 'faint') return 'marca fraca/incompleta';
+    const max = Math.max(...x.marked.map(i => x.scores[i]));
+    const fracas = x.marked.filter(i => x.scores[i] < max / 1.25).map(i => LETRAS[i]);
+    return 'mais de uma marca' + (fracas.length ? '; ' + juntar(fracas) + (fracas.length > 1 ? ' mais fracas' : ' mais fraca') : '');
+  }
+
+  // Marca na tela exatamente as alternativas informadas e devolve as que o sistema não deixou marcadas
+  function aplicar(campos, indices) {
+    for (const k of Object.keys(campos)) { campos[k].disabled = false; setChecked(campos[k], false); }
+    const cbs = indices.filter(i => campos[i + 1]).map(i => [i, campos[i + 1]]);
+    cbs.forEach(([, cb]) => setChecked(cb, true));
+    cbs.forEach(([, cb]) => { if (!cb.checked) setChecked(cb, true); });
+    return indices.filter(i => !campos[i + 1] || !campos[i + 1].checked).map(i => LETRAS[i]);
   }
 
   // ---- painel flutuante ----
@@ -723,28 +748,22 @@
       const nOps = Object.keys(campos).length;
       const row = rowOf(Object.values(campos)[0]);
       mark(row, null);
-      // destrava todas as alternativas (para você poder corrigir à mão) e limpa o que estiver marcado
-      for (const k of Object.keys(campos)) { campos[k].disabled = false; setChecked(campos[k], false); }
+      // limpa a questão e marca todas as alternativas identificadas no cartão
+      const falhas = aplicar(campos, x.marked);
 
       if (x.status === 'blank') {
         problemas.push({ q: x.q, txt: 'em branco', cor: '#0d6efd' });
         mark(row, '#0d6efd');
-      } else if (x.status === 'double') {
-        problemas.push({ q: x.q, txt: 'marcação dupla (' + x.marked.map(i => LETRAS[i]).join(' e ') + ')', cor: '#0d6efd' });
-        mark(row, '#0d6efd');
-      } else {
-        const cb = campos[x.chosen + 1];
-        if (!cb) {
-          problemas.push({ q: x.q, txt: 'marcou ' + LETRAS[x.chosen] + ', mas o sistema só tem ' + nOps + ' alternativas', cor: '#0d6efd' });
-          mark(row, '#0d6efd');
-          continue;
-        }
-        setChecked(cb, true);
-        marcadas++;
-        if (x.status === 'erasure') {
-          problemas.push({ q: x.q, txt: 'marquei ' + LETRAS[x.chosen] + ', mas há outra marca fraca (rasura?)', cor: '#fd7e14' });
-          mark(row, '#fd7e14');
-        }
+        continue;
+      }
+      if (falhas.length < x.marked.length) marcadas++;
+      if (precisaValidar(x) || falhas.length) {
+        const feitas = letrasCartao(x).filter(l => !falhas.includes(l));
+        let txt = feitas.length ? 'marquei ' + juntar(feitas) : 'não marquei';
+        if (precisaValidar(x)) txt += ' (' + motivo(x) + '). Valide';
+        if (falhas.length) txt += '. Não consegui marcar ' + juntar(falhas) + ' (alternativa inexistente ou recusada pelo sistema)';
+        problemas.push({ q: x.q, txt, cor: '#fd7e14' });
+        mark(row, '#fd7e14');
       }
     }
     let html = '✅ <b>' + marcadas + '</b> de ' + nImg + ' questões marcadas.';
@@ -778,19 +797,16 @@
       const row = rowOf(Object.values(campos)[0]);
       const tela = letrasTela(campos);
       const telaTxt = tela.length ? tela.join(' e ') : 'nada marcado';
-      let cartao, cartaoTxt, igual;
-      if (x.status === 'blank') { cartao = []; cartaoTxt = 'em branco'; }
-      else if (x.status === 'double') { cartao = x.marked.map(i => LETRAS[i]); cartaoTxt = 'marcação dupla (' + cartao.join(' e ') + ')'; }
-      else { cartao = [LETRAS[x.chosen]]; cartaoTxt = LETRAS[x.chosen]; }
-      igual = x.status !== 'double' && tela.join() === cartao.join();
-      if (igual) {
+      const cartao = letrasCartao(x);
+      const cartaoTxt = !cartao.length ? 'em branco' : juntar(cartao) + (precisaValidar(x) ? ' (' + motivo(x) + ')' : '');
+      if (tela.join() === cartao.join()) {
         iguais++;
-        mark(row, x.status === 'erasure' ? '#fd7e14' : null);
-        if (x.status === 'erasure') dif.push({ q: x.q, txt: 'confere (' + cartaoTxt + '), mas há outra marca fraca no cartão (rasura?)', cor: '#fd7e14' });
+        mark(row, precisaValidar(x) ? '#fd7e14' : null);
+        if (precisaValidar(x)) dif.push({ q: x.q, txt: 'confere: ' + cartaoTxt + '. Valide', cor: '#fd7e14' });
       } else {
-        const grave = !(x.status === 'double');
-        dif.push({ q: x.q, txt: 'cartão: ' + cartaoTxt + ' | tela: ' + telaTxt, cor: grave ? '#0d6efd' : '#fd7e14' });
-        mark(row, grave ? '#0d6efd' : '#fd7e14');
+        const cor = precisaValidar(x) ? '#fd7e14' : '#0d6efd';
+        dif.push({ q: x.q, txt: 'cartão: ' + cartaoTxt + ' | tela: ' + telaTxt, cor });
+        mark(row, cor);
       }
     }
     let html = (dif.length ? '🔎' : '✅') + ' Conferência: <b>' + iguais + '</b> de ' + nImg + ' questões conferem com o cartão.';
@@ -824,32 +840,33 @@
       const tela = Object.keys(campos).map(Number).sort((a, b) => a - b).filter(k => campos[k].checked).map(k => LETRAS[k - 1]);
       const telaTxt = tela.length ? tela.join(' e ') : 'nada marcado';
 
-      if (x.status === 'double') {
-        revisar.push({ q: x.q, txt: 'cartão com marcação dupla (' + x.marked.map(i => LETRAS[i]).join(' e ') + '). Não alterei (tela: ' + telaTxt + ')', cor: AZUL });
-        mark(row, AZUL);
-        continue;
-      }
-      const alvo = x.status === 'blank' ? [] : [LETRAS[x.chosen]];
+      const alvo = letrasCartao(x);
       if (tela.join() === alvo.join()) {
         certas++;
-        mark(row, x.status === 'erasure' ? LARANJA : null);
-        if (x.status === 'erasure') revisar.push({ q: x.q, txt: 'confere (' + alvo[0] + '), mas há outra marca fraca no cartão (rasura?)', cor: LARANJA });
+        mark(row, precisaValidar(x) ? LARANJA : null);
+        if (precisaValidar(x)) revisar.push({ q: x.q, txt: 'confere: ' + juntar(alvo) + ' (' + motivo(x) + '). Valide', cor: LARANJA });
         continue;
       }
-      if (alvo.length && !campos[x.chosen + 1]) {
-        revisar.push({ q: x.q, txt: 'cartão: ' + alvo[0] + ', mas o sistema só tem ' + Object.keys(campos).length + ' alternativas. Não alterei', cor: AZUL });
+      if (x.marked.some(i => !campos[i + 1])) {
+        revisar.push({ q: x.q, txt: 'cartão: ' + juntar(alvo) + ', mas o sistema só tem ' + Object.keys(campos).length + ' alternativas. Não alterei', cor: AZUL });
         mark(row, AZUL);
         continue;
       }
-      for (const k of Object.keys(campos)) { campos[k].disabled = false; setChecked(campos[k], false); }
-      if (alvo.length) setChecked(campos[x.chosen + 1], true);
-      feitas.push({ q: x.q, txt: telaTxt + ' → ' + (alvo.length ? alvo[0] : 'em branco (cartão sem marcação)'), cor: VERDE });
-      mark(row, VERDE);
+      const falhas = aplicar(campos, x.marked);
+      const novo = alvo.filter(l => !falhas.includes(l));
+      const mudanca = telaTxt + ' → ' + (alvo.length ? (novo.length ? juntar(novo) : 'nada marcado') : 'em branco (cartão sem marcação)');
+      if (precisaValidar(x) || falhas.length) {
+        revisar.push({ q: x.q, txt: mudanca + (precisaValidar(x) ? ' (' + motivo(x) + '). Valide' : '') + (falhas.length ? '. O sistema não aceitou ' + juntar(falhas) : ''), cor: LARANJA });
+        mark(row, LARANJA);
+      } else {
+        feitas.push({ q: x.q, txt: mudanca, cor: VERDE });
+        mark(row, VERDE);
+      }
     }
     const li = p => '<li data-q="' + p.q + '" title="Clique para ir até a questão" style="cursor:pointer;font-weight:bold;color:' + p.cor + '">Questão ' + p.q + ': ' + p.txt + '</li>';
     let html = '🛠 <b>' + feitas.length + '</b> questão(ões) corrigida(s); ' + certas + ' já estavam certas.';
     if (feitas.length) html += '<div style="margin-top:6px"><b>Corrigidas (em verde na lista):</b></div><ul style="margin:4px 0 0 16px;padding:0">' + feitas.map(li).join('') + '</ul>';
-    if (revisar.length) html += '<div style="margin-top:6px"><b>Para você decidir:</b></div><ul style="margin:4px 0 0 16px;padding:0">' + revisar.map(li).join('') + '</ul>';
+    if (revisar.length) html += '<div style="margin-top:6px"><b>Para você validar:</b></div><ul style="margin:4px 0 0 16px;padding:0">' + revisar.map(li).join('') + '</ul>';
     if (!feitas.length && !revisar.length) html += '<div style="margin-top:6px">A tela já bate com o cartão.</div>';
     say(html);
   }
