@@ -2,7 +2,7 @@
 // @name         Leitor de Cartão-Resposta (Prova Fácil)
 // @homepage     https://github.com/wrobh1/leitor-cartao-script
 // @namespace    local.leitor.cartao
-// @version      3.1
+// @version      3.2
 // @updateURL    https://raw.githubusercontent.com/wrobh1/leitor-cartao-script/main/leitor-cartao.user.js
 // @downloadURL  https://raw.githubusercontent.com/wrobh1/leitor-cartao-script/main/leitor-cartao.user.js
 // @description  Lê as bolinhas do cartão-resposta (nominal e não nominal) e da lista de presença e marca/confere/corrige os checkboxes automaticamente.
@@ -316,7 +316,7 @@
   // Cartão não nominal: algumas linhas saem bem clarinhas no escaneamento e as bolinhas
   // não são reconhecidas. Como as linhas têm espaçamento fixo e os 4 blocos ficam alinhados,
   // refazemos a grade completa (linhas que faltaram entram com a posição calculada).
-  function completarLinhas(lat, total, corte, cands) {
+  function completarLinhas(lat, total, corte, cands, img) {
     const D = lat.D;
     const mean = a => a.reduce((x, y) => x + y, 0) / a.length;
     const med = a => { const b = a.slice().sort((x, y) => x - y); return b[b.length >> 1]; };
@@ -377,7 +377,31 @@
       }
       return { K, rows };
     });
-    return { D: lat.D, blocks, found: lat.found, cells: lat.cells };
+    const curto = !!(usaTotal && img && recortarCartaoMenor(blocks, D, img));
+    return { D: lat.D, blocks, found: lat.found, cells: lat.cells, curto };
+  }
+
+  // Cartão com MENOS questões que o sistema (ex.: cartão de 75 numa prova com 100 campos):
+  // a grade foi montada pelo total do sistema, então sobram linhas onde não existe nenhuma bolinha
+  // impressa. Se sobrarem várias no fim dos blocos, o tamanho real é o do cartão.
+  function recortarCartaoMenor(blocks, D, img) {
+    const { g, W, H } = img;
+    const rr = D / 2 - Math.max(1, Math.round(W / 900)) - 0.75;
+    const temBolinha = c => c.found || cellScore(g, W, H, c.cx, c.cy, D / 2) >= 0.3 || ringFraction(g, W, H, c.cx, c.cy, rr) >= 0.6;
+    const sobras = blocks.map(b => {
+      let n = 0;
+      while (n < b.rows.length && b.rows[b.rows.length - 1 - n].filter(temBolinha).length < 2) n++;
+      return n;
+    });
+    const antes = sobras.slice(0, -1).sort((a, b) => a - b);
+    const comum = antes[antes.length >> 1];
+    // 1 ou 2 linhas sem bolinha podem ser só escaneamento claro: aí nada muda
+    if (!(comum >= 3)) return false;
+    blocks.forEach((b, i) => {
+      const tirar = i < blocks.length - 1 ? comum : Math.max(sobras[i], comum);
+      b.rows.length = Math.max(0, b.rows.length - tirar);
+    });
+    return true;
   }
 
   // Procura a grade de bolinhas na imagem para uma sensibilidade (ratio)
@@ -500,7 +524,7 @@
       if (r.lat && r.lat.cells >= 20 && r.lat.found >= 0.85 * r.lat.cells) break;
     }
     if (!best) return { ok: false, reason: why };
-    if (opts.nn) best = completarLinhas(best, opts.total || 0, bestCorte, bestCands);
+    if (opts.nn) best = completarLinhas(best, opts.total || 0, bestCorte, bestCands, { g, W, H });
 
     // Numeração: bloco da esquerda para a direita, de cima para baixo
     const R = best.D / 2;
@@ -535,7 +559,7 @@
       else if (x.marked.length > 1) x.status = 'multi';
       else x.status = x.scores[x.marked[0]] >= T ? 'ok' : 'faint';
     }
-    return { ok: true, questions, T, D: best.D, blocks: best.blocks.length, W, H, dbg };
+    return { ok: true, curto: !!best.curto, questions, T, D: best.D, blocks: best.blocks.length, W, H, dbg };
   }
 
   // Exposto só para testes
@@ -644,6 +668,12 @@
     return indices.filter(i => !campos[i + 1] || !campos[i + 1].checked).map(i => LETRAS[i]);
   }
 
+  function avisoTotal(res, nDom, risco, pergunta) {
+    const n = res.questions.length;
+    if (res.curto && n < nDom) return 'Este cartão tem ' + n + ' questões e o sistema tem ' + nDom + '.\n\nSerão consideradas só as questões 1 a ' + n + '; as demais não serão alteradas.\n' + pergunta;
+    return 'Atenção: detectei ' + n + ' questões no cartão, mas o sistema tem ' + nDom + '.\n\n' + risco + '\n' + pergunta;
+  }
+
   // ---- painel flutuante ----
   const panel = document.createElement('div');
   panel.id = 'omr-panel';
@@ -733,8 +763,7 @@
     const nImg = res.questions.length;
     if (!nDom) { say('❌ Não encontrei os campos do gabarito nesta tela.'); return; }
     if (nImg !== nDom) {
-      const ok = confirm('Atenção: detectei ' + nImg + ' questões no cartão, mas o sistema tem ' + nDom +
-        '.\n\nSe uma linha não foi detectada, as respostas podem ficar deslocadas.\nMarcar mesmo assim? (confira tudo depois)');
+      const ok = confirm(avisoTotal(res, nDom, 'Se uma linha não foi detectada, as respostas podem ficar deslocadas.', 'Continuar? (confira tudo depois)'));
       if (!ok) { say('⚠️ Cancelado: ' + nImg + ' questões lidas x ' + nDom + ' no sistema.'); return; }
     }
     const problemas = [];
@@ -780,8 +809,7 @@
     const nImg = res.questions.length;
     if (!nDom) { say('❌ Não encontrei os campos do gabarito nesta tela.'); return; }
     if (nImg !== nDom) {
-      const ok = confirm('Atenção: detectei ' + nImg + ' questões no cartão, mas o sistema tem ' + nDom +
-        '.\n\nSe uma linha não foi detectada, a conferência pode apontar erros que não existem.\nConferir mesmo assim?');
+      const ok = confirm(avisoTotal(res, nDom, 'Se uma linha não foi detectada, a conferência pode apontar erros que não existem.', 'Continuar?'));
       if (!ok) { say('⚠️ Cancelado: ' + nImg + ' questões lidas x ' + nDom + ' no sistema.'); return; }
     }
     const letrasTela = campos => Object.keys(campos).map(Number).sort((a, b) => a - b)
@@ -823,8 +851,7 @@
     const nImg = res.questions.length;
     if (!nDom) { say('❌ Não encontrei os campos do gabarito nesta tela.'); return; }
     if (nImg !== nDom) {
-      const ok = confirm('Atenção: detectei ' + nImg + ' questões no cartão, mas o sistema tem ' + nDom +
-        '.\n\nSe uma linha não foi detectada, a correção pode mexer em questões que estavam certas.\nCorrigir mesmo assim?');
+      const ok = confirm(avisoTotal(res, nDom, 'Se uma linha não foi detectada, a correção pode mexer em questões que estavam certas.', 'Continuar?'));
       if (!ok) { say('⚠️ Cancelado: ' + nImg + ' questões lidas x ' + nDom + ' no sistema.'); return; }
     }
     const AZUL = '#0d6efd', VERDE = '#198754', LARANJA = '#fd7e14';
