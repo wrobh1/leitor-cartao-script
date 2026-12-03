@@ -1,9 +1,9 @@
 // ==UserScript==
 // @name         Leitor de Cartão-Resposta (Prova Fácil)
 // @namespace    local.leitor.cartao
-// @version      2.2
-// @updateURL    https://raw.githubusercontent.com/SEU_USUARIO/SEU_REPO/main/leitor-cartao.user.js
-// @downloadURL  https://raw.githubusercontent.com/SEU_USUARIO/SEU_REPO/main/leitor-cartao.user.js
+// @version      2.3
+// @updateURL    https://raw.githubusercontent.com/wrobh1/leitor-cartao-script/main/leitor-cartao.user.js
+// @downloadURL  https://raw.githubusercontent.com/wrobh1/leitor-cartao-script/main/leitor-cartao.user.js
 // @description  Lê as bolinhas do cartão-resposta (nominal e não nominal) e da lista de presença e marca/confere/corrige os checkboxes automaticamente.
 // @match        https://*.provafacilnaweb.com.br/*
 // @grant        GM_xmlhttpRequest
