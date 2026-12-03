@@ -2,7 +2,7 @@
 // @name         Leitor de Cartão-Resposta (Prova Fácil)
 // @homepage     https://github.com/wrobh1/leitor-cartao-script
 // @namespace    local.leitor.cartao
-// @version      3.2
+// @version      3.3
 // @updateURL    https://raw.githubusercontent.com/wrobh1/leitor-cartao-script/main/leitor-cartao.user.js
 // @downloadURL  https://raw.githubusercontent.com/wrobh1/leitor-cartao-script/main/leitor-cartao.user.js
 // @description  Lê as bolinhas do cartão-resposta (nominal e não nominal) e da lista de presença e marca/confere/corrige os checkboxes automaticamente.
@@ -340,6 +340,9 @@
     let y0 = ys[0];
     // linhas que faltaram no começo (logo abaixo da grade da matrícula)
     if (corte != null) { while (y0 - pitch >= corte + 0.4 * pitch) y0 -= pitch; }
+    // Logo acima da questão 1 pode haver o cabeçalho (quadrado preto + letras A B C D E).
+    // Ele não tem bolinhas, então não pode contar como questão.
+    if (img) while (y0 < ys[ys.length - 1] - pitch / 2 && !linhaDeQuestao(lat.blocks, y0, D, img)) y0 += pitch;
     let n = Math.round((ys[ys.length - 1] - y0) / pitch) + 1;
     const nb = lat.blocks.length;
     const rpb = total > 0 ? Math.ceil(total / nb) : 0;
@@ -381,6 +384,30 @@
     return { D: lat.D, blocks, found: lat.found, cells: lat.cells, curto };
   }
 
+  // A linha na altura y tem bolinhas de verdade (e não letras de cabeçalho)?
+  function linhaDeQuestao(blocosLidos, y, D, img) {
+    const { g, W, H } = img;
+    const rr = D / 2 - Math.max(1, Math.round(W / 900)) - 0.75;
+    const med = a => { const b = a.slice().sort((x, z) => x - z); return b[b.length >> 1]; };
+    let boas = 0;
+    for (const b of blocosLidos) {
+      const celulas = [];
+      for (let j = 0; j < b.K; j++) {
+        const x = med(b.rows.map(r => r[j].cx));
+        // procura a bolinha com uma pequena folga vertical
+        let anel = 0;
+        for (let dy = -0.2; dy <= 0.2; dy += 0.1) anel = Math.max(anel, ringFraction(g, W, H, x, y + dy * D, rr));
+        celulas.push({ anel, tinta: cellScore(g, W, H, x, y, D / 2) });
+      }
+      const aneis = celulas.filter(c => c.anel >= 0.8).length;
+      // linha muito clara: sobra só a alternativa pintada, com as outras totalmente em branco
+      const pintadas = celulas.filter(c => c.tinta >= 0.4).length;
+      const brancas = celulas.filter(c => c.tinta < 0.06).length;
+      if (aneis >= b.K - 1 || (pintadas === 1 && brancas === b.K - 1)) boas++;
+    }
+    return boas >= Math.ceil(blocosLidos.length / 2);
+  }
+
   // Cartão com MENOS questões que o sistema (ex.: cartão de 75 numa prova com 100 campos):
   // a grade foi montada pelo total do sistema, então sobram linhas onde não existe nenhuma bolinha
   // impressa. Se sobrarem várias no fim dos blocos, o tamanho real é o do cartão.
@@ -390,7 +417,10 @@
     const temBolinha = c => c.found || cellScore(g, W, H, c.cx, c.cy, D / 2) >= 0.3 || ringFraction(g, W, H, c.cx, c.cy, rr) >= 0.6;
     const sobras = blocks.map(b => {
       let n = 0;
-      while (n < b.rows.length && b.rows[b.rows.length - 1 - n].filter(temBolinha).length < 2) n++;
+      // uma alternativa bem pintada já basta para a linha existir (as vazias podem sair muito claras)
+      const pintada = c => cellScore(g, W, H, c.cx, c.cy, D / 2) >= 0.4;
+      const existe = r => r.some(pintada) || r.filter(temBolinha).length >= 2;
+      while (n < b.rows.length && !existe(b.rows[b.rows.length - 1 - n])) n++;
       return n;
     });
     const antes = sobras.slice(0, -1).sort((a, b) => a - b);
