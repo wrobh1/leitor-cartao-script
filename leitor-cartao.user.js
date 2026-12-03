@@ -1,5 +1,7 @@
 // ==UserScript==
 // @name         Leitor de Cartão-Resposta (Prova Fácil)
+// @name         Leitor de Cartão-Resposta (Prova Fácil)
+// @homepage     https://github.com/wrobh1/leitor-cartao-script
 // @namespace    local.leitor.cartao
 // @version      2.3
 // @updateURL    https://raw.githubusercontent.com/wrobh1/leitor-cartao-script/main/leitor-cartao.user.js
