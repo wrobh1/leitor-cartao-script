@@ -2,7 +2,7 @@
 // @name         Leitor de Cartão-Resposta (Prova Fácil)
 // @homepage     https://github.com/wrobh1/leitor-cartao-script
 // @namespace    local.leitor.cartao
-// @version      2.6
+// @version      2.7
 // @updateURL    https://raw.githubusercontent.com/wrobh1/leitor-cartao-script/main/leitor-cartao.user.js
 // @downloadURL  https://raw.githubusercontent.com/wrobh1/leitor-cartao-script/main/leitor-cartao.user.js
 // @description  Lê as bolinhas do cartão-resposta (nominal e não nominal) e da lista de presença e marca/confere/corrige os checkboxes automaticamente.
@@ -522,12 +522,26 @@
     const ref = rowMax[Math.floor(rowMax.length * 0.7)] || 0;
     const T = Math.min(0.3, Math.max(0.12, 0.45 * ref));
 
+    // ---- AJUSTE DE CONFIANÇA (pode mexer aqui) ----
+    const CONF = {
+      leve: 0.6,        // marca leve: vale a partir de 60% do limite "T", se estiver isolada
+      isolada: 0.5,     // ...e se a 2ª marca for no máx. 50% da leitura da 1ª
+      rasuraSegura: 2.0,// 1ª marca >= 2x a 2ª: marca sem avisar (rasura ignorada)
+      rasuraAviso: 1.6, // entre 1.6x e 2x: marca e avisa (como antes)
+      duplaForte: 1.3   // entre 1.3x e 1.6x: marca a mais forte e avisa, se ela estiver bem escura
+    };
     for (const x of questions) {
       const idx = x.scores.map((_, i) => i).sort((a, b) => x.scores[b] - x.scores[a]);
       const top = x.scores[idx[0]], second = x.scores[idx[1]] || 0;
-      if (top < T) { x.status = 'blank'; x.chosen = null; }
+      if (top < T * CONF.leve) { x.status = 'blank'; x.chosen = null; }
+      else if (top < T) {
+        if (second <= top * CONF.isolada) { x.status = 'light'; x.chosen = idx[0]; }
+        else { x.status = 'blank'; x.chosen = null; }
+      }
       else if (second >= T) {
-        if (top >= second * 1.6) { x.status = 'erasure'; x.chosen = idx[0]; }
+        const r = top / second;
+        if (r >= CONF.rasuraSegura) { x.status = 'ok'; x.chosen = idx[0]; x.rasura = true; }
+        else if (r >= CONF.rasuraAviso || (r >= CONF.duplaForte && top >= T * 1.5)) { x.status = 'erasure'; x.chosen = idx[0]; }
         else { x.status = 'double'; x.chosen = null; x.marked = idx.filter(i => x.scores[i] >= T).sort((a, b) => a - b); }
       } else { x.status = 'ok'; x.chosen = idx[0]; }
     }
@@ -663,6 +677,9 @@
   }
 
   function say(html) { msg.innerHTML = html; }
+  // Marcas com confiança menor: o script marca, mas destaca em laranja para você olhar
+  const temAviso = x => x.status === 'erasure' || x.status === 'light';
+  const txtAviso = x => x.status === 'light' ? 'marca leve no cartão (marcada automaticamente, confira)' : 'há outra marca fraca no cartão (rasura?)';
 
   function opcoesPorQuestao() {
     const dom = domInfo();
@@ -741,8 +758,8 @@
         }
         setChecked(cb, true);
         marcadas++;
-        if (x.status === 'erasure') {
-          problemas.push({ q: x.q, txt: 'marquei ' + LETRAS[x.chosen] + ', mas há outra marca fraca (rasura?)', cor: '#fd7e14' });
+        if (temAviso(x)) {
+          problemas.push({ q: x.q, txt: x.status === 'light' ? 'marquei ' + LETRAS[x.chosen] + ' por marca leve (confira)' : 'marquei ' + LETRAS[x.chosen] + ', mas há outra marca fraca (rasura?)', cor: '#fd7e14' });
           mark(row, '#fd7e14');
         }
       }
@@ -785,8 +802,8 @@
       igual = x.status !== 'double' && tela.join() === cartao.join();
       if (igual) {
         iguais++;
-        mark(row, x.status === 'erasure' ? '#fd7e14' : null);
-        if (x.status === 'erasure') dif.push({ q: x.q, txt: 'confere (' + cartaoTxt + '), mas há outra marca fraca no cartão (rasura?)', cor: '#fd7e14' });
+        mark(row, temAviso(x) ? '#fd7e14' : null);
+        if (temAviso(x)) dif.push({ q: x.q, txt: 'confere (' + cartaoTxt + '), mas ' + txtAviso(x), cor: '#fd7e14' });
       } else {
         const grave = !(x.status === 'double');
         dif.push({ q: x.q, txt: 'cartão: ' + cartaoTxt + ' | tela: ' + telaTxt, cor: grave ? '#0d6efd' : '#fd7e14' });
@@ -832,8 +849,8 @@
       const alvo = x.status === 'blank' ? [] : [LETRAS[x.chosen]];
       if (tela.join() === alvo.join()) {
         certas++;
-        mark(row, x.status === 'erasure' ? LARANJA : null);
-        if (x.status === 'erasure') revisar.push({ q: x.q, txt: 'confere (' + alvo[0] + '), mas há outra marca fraca no cartão (rasura?)', cor: LARANJA });
+        mark(row, temAviso(x) ? LARANJA : null);
+        if (temAviso(x)) revisar.push({ q: x.q, txt: 'confere (' + alvo[0] + '), mas ' + txtAviso(x), cor: LARANJA });
         continue;
       }
       if (alvo.length && !campos[x.chosen + 1]) {
