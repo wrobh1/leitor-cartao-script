@@ -2,7 +2,7 @@
 // @name         Leitor de Cartão-Resposta (Prova Fácil)
 // @homepage     https://github.com/wrobh1/leitor-cartao-script
 // @namespace    local.leitor.cartao
-// @version      3.8
+// @version      3.9
 // @updateURL    https://raw.githubusercontent.com/wrobh1/leitor-cartao-script/main/leitor-cartao.user.js
 // @downloadURL  https://raw.githubusercontent.com/wrobh1/leitor-cartao-script/main/leitor-cartao.user.js
 // @description  Lê as bolinhas do cartão-resposta (nominal e não nominal) e da lista de presença e marca/confere/corrige os checkboxes automaticamente.
@@ -840,7 +840,49 @@
     GM_registerMenuCommand('Mostrar Assistente de Auditoria', () => { panel.style.display = ''; setMin(false); });
   }
 
-  function say(html) { msg.innerHTML = html; }
+  // ---------- DESTAQUE DE "LEITURA EM ANDAMENTO" ----------
+  const aviso = document.createElement('div');
+  aviso.id = 'omr-busy';
+  aviso.setAttribute('role', 'status');
+  aviso.setAttribute('aria-live', 'assertive');
+  aviso.style.cssText = 'position:fixed;inset:0;z-index:2147483647;display:none;align-items:center;justify-content:center;background:rgba(20,16,56,.6);cursor:wait';
+  aviso.innerHTML = '<style>@keyframes omr-gira{to{transform:rotate(360deg)}}@keyframes omr-corre{from{transform:translateX(-100%)}to{transform:translateX(250%)}}' +
+    '#omr-busy .cx{width:420px;max-width:calc(100vw - 32px);background:#fff;border-radius:18px;border-top:8px solid #fd7e14;padding:28px 24px 24px;text-align:center;box-shadow:0 20px 60px rgba(0,0,0,.4);font-family:Segoe UI,system-ui,Arial,sans-serif}' +
+    '#omr-busy .giro{width:64px;height:64px;margin:0 auto 18px;border-radius:50%;border:7px solid #e8e6f6;border-top-color:#27225f;animation:omr-gira .9s linear infinite}' +
+    '#omr-busy .tit{font-size:22px;font-weight:700;color:#27225f;line-height:1.3}' +
+    '#omr-busy .sub{font-size:15px;color:#555b7a;margin-top:8px;line-height:1.4}' +
+    '#omr-busy .barra{height:8px;margin-top:18px;border-radius:99px;background:#e8e6f6;overflow:hidden}' +
+    '#omr-busy .barra i{display:block;width:40%;height:100%;border-radius:99px;background:#fd7e14;animation:omr-corre 1.2s ease-in-out infinite}</style>' +
+    '<div class="cx"><div class="giro"></div><div class="tit"></div><div class="sub">Aguarde terminar. Não feche nem troque de tela.</div><div class="barra"><i></i></div></div>';
+  let desde = 0, sumir = null, emAndamento = false;
+
+  function ocupado(texto) {
+    clearTimeout(sumir);
+    if (!texto) { aviso.style.display = 'none'; desde = 0; return; }
+    if (!aviso.isConnected) document.body.appendChild(aviso);
+    aviso.querySelector('.tit').textContent = texto;
+    aviso.style.display = 'flex';
+    if (!desde) desde = Date.now();
+  }
+
+  // Dá tempo de o navegador desenhar o aviso antes de começar o processamento pesado
+  const pintar = () => new Promise(r => setTimeout(r, 60));
+
+  function say(html) {
+    msg.innerHTML = html;
+    if (html.startsWith('⏳')) { ocupado(html.slice(1).trim()); return; }
+    if (!desde) return;
+    // leitura muito rápida: mantém o aviso por um instante para o usuário perceber
+    clearTimeout(sumir);
+    sumir = setTimeout(() => {
+      ocupado(null);
+      if (msg.animate) msg.animate([{ boxShadow: '0 0 0 4px #fd7e14' }, { boxShadow: '0 0 0 4px rgba(253,126,20,0)' }], { duration: 1800 });
+      msg.scrollIntoView({ block: 'nearest' });
+    }, Math.max(0, 900 - (Date.now() - desde)));
+  }
+
+  // Fecha o aviso antes de abrir uma pergunta ao usuário
+  function perguntar(texto) { ocupado(null); return confirm(texto); }
 
   function opcoesPorQuestao() {
     const dom = domInfo();
@@ -853,13 +895,17 @@
 
   async function processBlob(blob, nn) {
     say('⏳ Lendo o cartão…');
-    await new Promise(r => setTimeout(r, 30));
+    await pintar();
     const data = await blobToImageData(blob);
     return analyze(data, { K: opcoesPorQuestao(), nn: !!nn, total: Math.max(0, ...Object.keys(domInfo()).map(Number)) });
   }
 
   async function run(fileBlob, modo, nn) {
+    if (emAndamento) return;
+    emAndamento = true;
     try {
+      say('⏳ ' + (modo === 'conferir' ? 'Conferindo o cartão…' : modo === 'corrigir' ? 'Lendo o cartão para corrigir…' : 'Lendo o cartão…'));
+      await pintar();
       let result = null;
       if (fileBlob) {
         result = await processBlob(fileBlob, nn);
@@ -880,6 +926,8 @@
       if (modo === 'conferir') conferir(result); else if (modo === 'corrigir') corrigir(result); else applyResult(result);
     } catch (e) {
       say('❌ ' + (e && e.message ? e.message : e));
+    } finally {
+      emAndamento = false;
     }
   }
 
@@ -889,7 +937,7 @@
     const nImg = res.questions.length;
     if (!nDom) { say('❌ Não encontrei os campos do gabarito nesta tela.'); return; }
     if (nImg !== nDom) {
-      const ok = confirm(avisoTotal(res, nDom, 'Se uma linha não foi detectada, as respostas podem ficar deslocadas.', 'Continuar? (confira tudo depois)'));
+      const ok = perguntar(avisoTotal(res, nDom, 'Se uma linha não foi detectada, as respostas podem ficar deslocadas.', 'Continuar? (confira tudo depois)'));
       if (!ok) { say('⚠️ Cancelado: ' + nImg + ' questões lidas x ' + nDom + ' no sistema.'); return; }
     }
     const problemas = [];
@@ -935,7 +983,7 @@
     const nImg = res.questions.length;
     if (!nDom) { say('❌ Não encontrei os campos do gabarito nesta tela.'); return; }
     if (nImg !== nDom) {
-      const ok = confirm(avisoTotal(res, nDom, 'Se uma linha não foi detectada, a conferência pode apontar erros que não existem.', 'Continuar?'));
+      const ok = perguntar(avisoTotal(res, nDom, 'Se uma linha não foi detectada, a conferência pode apontar erros que não existem.', 'Continuar?'));
       if (!ok) { say('⚠️ Cancelado: ' + nImg + ' questões lidas x ' + nDom + ' no sistema.'); return; }
     }
     const letrasTela = campos => Object.keys(campos).map(Number).sort((a, b) => a - b)
@@ -977,7 +1025,7 @@
     const nImg = res.questions.length;
     if (!nDom) { say('❌ Não encontrei os campos do gabarito nesta tela.'); return; }
     if (nImg !== nDom) {
-      const ok = confirm(avisoTotal(res, nDom, 'Se uma linha não foi detectada, a correção pode mexer em questões que estavam certas.', 'Continuar?'));
+      const ok = perguntar(avisoTotal(res, nDom, 'Se uma linha não foi detectada, a correção pode mexer em questões que estavam certas.', 'Continuar?'));
       if (!ok) { say('⚠️ Cancelado: ' + nImg + ' questões lidas x ' + nDom + ' no sistema.'); return; }
     }
     const AZUL = '#0d6efd', VERDE = '#198754', LARANJA = '#fd7e14';
@@ -1067,6 +1115,7 @@
 
     let num = 1;
     if (pages[0].pg > 1) {
+      ocupado(null);
       const v = prompt('A imagem carregada é a página ' + pages[0].pg + '.\nQual é o número do primeiro candidato desta página?\n(é o número que aparece antes do nome, na lista)', String((pages[0].pg - 1) * 9 + 1));
       if (v === null) return null;
       num = parseInt(v, 10);
@@ -1076,7 +1125,10 @@
     for (let i = 0; i < pages.length; i++) {
       say('⏳ Lendo a página ' + pages[i].pg + ' da lista…');
       const blob = await fetchBlob(pages[i].url);
-      const r = analyzePresence(await blobToImageData(blob));
+      say('⏳ Lendo a página ' + pages[i].pg + ' da lista (' + (i + 1) + ' de ' + pages.length + ')…');
+      const dados = await blobToImageData(blob);
+      await pintar();
+      const r = analyzePresence(dados);
       if (!r.ok) {
         if (i === pages.length - 1 && rows.length) { porPagina.push('pág. ' + pages[i].pg + ': não lida'); break; }
         throw new Error('Página ' + pages[i].pg + ': ' + r.reason);
@@ -1089,7 +1141,11 @@
   }
 
   async function runPresenca(modo) {
+    if (emAndamento) return;
+    emAndamento = true;
     try {
+      say('⏳ ' + (modo === 'corrigir' ? 'Lendo a lista para corrigir…' : 'Conferindo a lista de presença…'));
+      await pintar();
       const info = presencaInfo();
       if (!info.length) { say('❌ Não encontrei a lista de candidatos com as caixinhas de presença nesta tela.'); return; }
       const lido = await lerPresenca();
@@ -1122,7 +1178,7 @@
       if (modo === 'corrigir' && mudar.length) {
         const linhas = mudar.slice(0, 12).map(d => '• ' + nome(d.it) + ': ' + (d.it.cb.checked ? 'presente' : 'ausente') + ' → ' + (d.r.present ? 'presente' : 'ausente'));
         if (mudar.length > 12) linhas.push('… e mais ' + (mudar.length - 12));
-        if (!confirm((alerta ? 'ATENÇÃO: ' + alerta + '\n\n' : '') + 'Vou alterar ' + mudar.length + ' presença(s) (' + faixa + '):\n\n' + linhas.join('\n') + '\n\nConfirma?')) { say('Cancelado. Nada foi alterado.'); return; }
+        if (!perguntar((alerta ? 'ATENÇÃO: ' + alerta + '\n\n' : '') + 'Vou alterar ' + mudar.length + ' presença(s) (' + faixa + '):\n\n' + linhas.join('\n') + '\n\nConfirma?')) { say('Cancelado. Nada foi alterado.'); return; }
         for (const d of mudar) {
           d.it.cb.disabled = false;
           setChecked(d.it.cb, d.r.present);
@@ -1150,6 +1206,8 @@
       say(html);
     } catch (e) {
       say('❌ ' + (e && e.message ? e.message : e));
+    } finally {
+      emAndamento = false;
     }
   }
 
