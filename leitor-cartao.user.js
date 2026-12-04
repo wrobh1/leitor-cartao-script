@@ -2,7 +2,7 @@
 // @name         Leitor de Cartão-Resposta (Prova Fácil)
 // @homepage     https://github.com/wrobh1/leitor-cartao-script
 // @namespace    local.leitor.cartao
-// @version      3.9
+// @version      3.12
 // @updateURL    https://raw.githubusercontent.com/wrobh1/leitor-cartao-script/main/leitor-cartao.user.js
 // @downloadURL  https://raw.githubusercontent.com/wrobh1/leitor-cartao-script/main/leitor-cartao.user.js
 // @description  Lê as bolinhas do cartão-resposta (nominal e não nominal) e da lista de presença e marca/confere/corrige os checkboxes automaticamente.
@@ -827,10 +827,23 @@
   function setMin(v) {
     bodyEl.style.display = v ? 'none' : 'block';
     panel.classList.toggle('omr-mini', v); // minimizado = só o avatar
-    panel.title = v ? 'Abrir Assistente de Auditoria' : '';
+    panel.setAttribute('aria-label', v ? 'Abrir Assistente de Auditoria' : 'Assistente de Auditoria');
     minBtn.textContent = '–';
     minBtn.title = 'Minimizar';
   }
+  // Balão de pensamento que aparece ao passar o mouse sobre o avatar minimizado
+  const balao = document.createElement('div');
+  balao.className = 'omr-balao';
+  balao.innerHTML = '<style>#omr-panel .omr-balao{display:none;position:absolute;right:62px;bottom:calc(100% + 34px);width:290px;max-width:calc(100vw - 100px);padding:16px 18px;background:#fff;border:3px solid #27225f;border-radius:32px;text-align:center;font-size:13.5px;color:#27225f;pointer-events:none}' +
+    '#omr-panel .omr-balao b{display:block;font-size:14.5px;margin-bottom:4px}' +
+    '#omr-panel .omr-balao i{position:absolute;display:block;background:#fff;border:3px solid #27225f;border-radius:50%}' +
+    '#omr-panel .omr-balao .p1{width:18px;height:18px;right:34px;bottom:-21px}' +
+    '#omr-panel .omr-balao .p2{width:11px;height:11px;right:20px;bottom:-33px}' +
+    '@keyframes omr-surge{from{opacity:0;transform:translateY(8px) scale(.9)}to{opacity:1;transform:none}}' +
+    '#omr-panel.omr-mini:hover .omr-balao{display:block;animation:omr-surge .25s ease-out}</style>' +
+    '<b>Olá! 👋</b>Eu sou sua assistente de auditoria.<br>Clique para abrir as opções.<i class="p1"></i><i class="p2"></i>';
+  panel.appendChild(balao);
+
   setMin(true); // sempre abre minimizado (só o avatar)
   minBtn.addEventListener('click', e => { e.stopPropagation(); setMin(true); });
   panel.addEventListener('click', () => { if (panel.classList.contains('omr-mini')) setMin(false); });
@@ -1174,12 +1187,20 @@
       const maiorTela = Math.max(...info.map(x => x.num));
       const alerta = (lido.completa && ultimo !== maiorTela) ? 'Li ' + ultimo + ' bolinhas, mas a lista da tela vai até o nº ' + maiorTela + '. Pode haver linha ou página não lida.' : '';
       const faixa = lido.rows.length ? 'candidatos ' + lido.rows[0].num + ' a ' + lido.rows[lido.rows.length - 1].num + ' (página' + (lido.usadas.length > 1 ? 's ' : ' ') + lido.usadas.join(', ') + ')' : '';
+      // Trava: se a leitura não bate com a tela, a numeração pode estar deslocada e nada é alterado
+      let bloqueio = alerta;
+      if (!bloqueio && semLinha.length) bloqueio = 'Li ' + semLinha.length + ' bolinha(s) sem candidato correspondente na tela.';
+      const travado = modo === 'corrigir' && !!bloqueio;
+      if (travado) modo = 'conferir'; // mostra só as divergências
       let corrigidas = [];
       if (modo === 'corrigir' && mudar.length) {
         const linhas = mudar.slice(0, 12).map(d => '• ' + nome(d.it) + ': ' + (d.it.cb.checked ? 'presente' : 'ausente') + ' → ' + (d.r.present ? 'presente' : 'ausente'));
         if (mudar.length > 12) linhas.push('… e mais ' + (mudar.length - 12));
-        if (!perguntar((alerta ? 'ATENÇÃO: ' + alerta + '\n\n' : '') + 'Vou alterar ' + mudar.length + ' presença(s) (' + faixa + '):\n\n' + linhas.join('\n') + '\n\nConfirma?')) { say('Cancelado. Nada foi alterado.'); return; }
+        if (!perguntar('Vou alterar ' + mudar.length + ' presença(s) (' + faixa + '):\n\n' + linhas.join('\n') + '\n\nConfirma?')) { say('Cancelado. Nada foi alterado.'); return; }
+        desfazer = { tela: location.href, itens: [] };
         for (const d of mudar) {
+          desfazer.itens.push({ num: d.it.num, name: d.it.name, antes: d.it.cb.checked, depois: d.r.present });
+          atualizarDesfazer();
           d.it.cb.disabled = false;
           setChecked(d.it.cb, d.r.present);
           corrigidas.push({ it: d.it, txt: (d.r.present ? 'ausente → presente' : 'presente → ausente'), cor: VERDE });
@@ -1201,7 +1222,17 @@
       const avisos = dif.filter(d => d.aviso);
       if (avisos.length) html += '<div style="margin-top:6px"><b>Confira no cartão (em laranja):</b></div><ul style="margin:4px 0 0 16px;padding:0">' + avisos.map(item).join('') + '</ul>';
       if (semLinha.length) html += '<div style="margin-top:6px;color:#fd7e14"><b>Atenção:</b> o cartão tem ' + semLinha.length + ' candidato(s) (nº ' + semLinha.slice(0, 8).join(', ') + (semLinha.length > 8 ? '…' : '') + ') que não existem na lista do sistema. Confira se a página certa está aberta.</div>';
-      if (alerta) html = '<div style="color:#fd7e14;margin-bottom:6px"><b>Atenção:</b> ' + alerta + '</div>' + html;
+      // Resumo no topo: presentes e ausentes conforme o que foi lido no cartão
+      const presentes = lido.rows.filter(r => r.present).length;
+      const quadro = (rotulo, n, cor, fundo) => '<div style="flex:1;min-width:0;padding:8px 2px;border-radius:10px;text-align:center;background:' + fundo + ';color:' + cor + '"><b style="display:block;font-size:20px;line-height:1.2">' + n + '</b><span style="font-size:11px">' + rotulo + '</span></div>';
+      html = '<div id="omr-resumo" style="display:flex;gap:6px;margin-bottom:8px">' +
+        quadro('Total lido', lido.rows.length, '#27225f', '#eef0ff') +
+        quadro('Presentes', presentes, '#15803d', '#ecfdf3') +
+        quadro('Ausentes', lido.rows.length - presentes, '#b91c1c', '#fef2f2') +
+        (corrigidas.length ? quadro('Corrigidas', corrigidas.length, '#15803d', '#ecfdf3') : quadro('Divergências', mudar.length, mudar.length ? '#1d4ed8' : '#555b7a', mudar.length ? '#e8f0fe' : '#f3f4fa')) +
+        '</div>' + html;
+      if (travado) html = '<div style="margin-bottom:8px;padding:10px;border:2px solid #dc2626;border-radius:10px;background:#fff5f5;color:#b91c1c"><b>⛔ Correção bloqueada. Nada foi alterado.</b><br>' + bloqueio + ' Confira se todas as páginas estão abertas e se a lista é a desta tela.</div>' + html;
+      else if (bloqueio) html = '<div style="color:#fd7e14;margin-bottom:6px"><b>Atenção:</b> ' + bloqueio + '</div>' + html;
       html += '<div style="margin-top:6px;font-size:12px;color:#555">Leitura por página: ' + lido.porPagina.join('; ') + '.</div>';
       say(html);
     } catch (e) {
@@ -1210,6 +1241,48 @@
       emAndamento = false;
     }
   }
+
+  // ---------- DESFAZER a última correção da lista de presença ----------
+  let desfazer = null; // fica só na memória: recarregar a página apaga
+
+  const btnDesfazer = document.createElement('button');
+  btnDesfazer.id = 'omr-pundo';
+  btnDesfazer.type = 'button';
+  panel.querySelector('#omr-pfix').closest('.omr-secbody').appendChild(btnDesfazer);
+
+  function atualizarDesfazer() {
+    const n = desfazer ? desfazer.itens.length : 0;
+    btnDesfazer.disabled = !n;
+    btnDesfazer.textContent = '↩ Desfazer última correção' + (n ? ' (' + n + ')' : '');
+    btnDesfazer.style.cssText = 'width:100%;margin-top:8px;padding:9px;border-radius:10px;font-weight:600;font-size:12.5px;border:1px solid ' +
+      (n ? '#fd7e14;background:#fff7ed;color:#c2410c;cursor:pointer' : '#e4e6f2;background:#f7f8fc;color:#a3a8c3;cursor:default');
+  }
+  atualizarDesfazer();
+
+  function desfazerPresenca() {
+    if (!desfazer || emAndamento) return;
+    const byNum = new Map(presencaInfo().map(x => [x.num, x]));
+    // Só desfaz na mesma lista: mesmo endereço e mesmos nomes nos mesmos números
+    const outraTela = location.href !== desfazer.tela || desfazer.itens.some(d => !byNum.has(d.num) || byNum.get(d.num).name !== d.name);
+    if (outraTela) { say('❌ Esta não é a mesma lista da última correção. Volte para ela para desfazer.'); return; }
+    // quem foi mudado à mão depois da correção fica como está
+    const voltar = desfazer.itens.filter(d => byNum.get(d.num).cb.checked === d.depois);
+    if (!voltar.length) { desfazer = null; atualizarDesfazer(); say('Não há o que desfazer: as marcações já foram alteradas depois da correção.'); return; }
+    if (!confirm('Desfazer a última correção e voltar ' + voltar.length + ' presença(s) ao que eram antes?')) return;
+    alvos.clear();
+    const linhas = voltar.map(d => {
+      const it = byNum.get(d.num);
+      it.cb.disabled = false;
+      setChecked(it.cb, d.antes);
+      mark(it.row, null);
+      alvos.set('p' + d.num, it.row);
+      return '<li data-t="p' + d.num + '" style="cursor:pointer">' + d.num + ' - ' + (d.name || '').slice(0, 30).replace(/</g, '&lt;') + ': voltou para ' + (d.antes ? 'presente' : 'ausente') + '</li>';
+    });
+    desfazer = null;
+    atualizarDesfazer();
+    say('↩ Correção desfeita: <b>' + linhas.length + '</b> presença(s) restaurada(s).<ul style="margin:6px 0 0 16px;padding:0">' + linhas.join('') + '</ul>');
+  }
+  btnDesfazer.addEventListener('click', desfazerPresenca);
 
   function clearAll() {
     const dom = domInfo();
