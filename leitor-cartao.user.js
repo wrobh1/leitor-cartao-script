@@ -2,7 +2,7 @@
 // @name         Leitor de Cartão-Resposta (Prova Fácil)
 // @homepage     https://github.com/wrobh1/leitor-cartao-script
 // @namespace    local.leitor.cartao
-// @version      3.15
+// @version      3.16
 // @updateURL    https://raw.githubusercontent.com/wrobh1/leitor-cartao-script/main/leitor-cartao.user.js
 // @downloadURL  https://raw.githubusercontent.com/wrobh1/leitor-cartao-script/main/leitor-cartao.user.js
 // @description  Lê as bolinhas do cartão-resposta (nominal e não nominal) e da lista de presença e marca/confere/corrige os checkboxes automaticamente.
@@ -1066,6 +1066,9 @@
   function say(html) {
     msg.innerHTML = html;
     montarNavegacao();
+    const resultado = /^(✅|🔎|🛠|<)/u.test(html); // resultado de uma leitura (não é erro nem aviso simples)
+    if (resultado) abrirEspaco();
+    espelharDesfazer();
     if (html.startsWith('⏳')) { ocupado(html.slice(1).trim()); return; }
     if (!desde) return;
     // leitura muito rápida: mantém o aviso por um instante para o usuário perceber
@@ -1073,8 +1076,29 @@
     sumir = setTimeout(() => {
       ocupado(null);
       if (msg.animate) msg.animate([{ boxShadow: '0 0 0 4px #fd7e14' }, { boxShadow: '0 0 0 4px rgba(253,126,20,0)' }], { duration: 1800 });
-      msg.scrollIntoView({ block: 'nearest' });
+      msg.scrollIntoView({ block: resultado ? 'start' : 'nearest' });
     }, Math.max(0, 900 - (Date.now() - desde)));
+  }
+
+  // Depois da leitura, recolhe as seções de botões para o resultado ganhar espaço
+  function abrirEspaco() {
+    panel.classList.add('omr-compacto');
+    panel.querySelectorAll('.omr-card').forEach(c => c.classList.remove('open'));
+  }
+
+  // Com a seção recolhida, o "Desfazer" da presença continua à mão dentro do resultado
+  function espelharDesfazer() {
+    const antigo = msg.querySelector('#omr-undo-res');
+    if (antigo) antigo.remove();
+    const resumo = msg.querySelector('#omr-resumo');
+    if (!resumo || !desfazer || !desfazer.itens.length) return;
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.id = 'omr-undo-res';
+    b.textContent = '↩ Desfazer última correção (' + desfazer.itens.length + ')';
+    b.style.cssText = 'width:100%;margin:0 0 8px;padding:8px;border-radius:9px;border:1px solid #fd7e14;background:#fff7ed;color:#c2410c;font-weight:700;font-size:12px;cursor:pointer';
+    b.addEventListener('click', e => { e.stopPropagation(); desfazerPresenca(); });
+    resumo.insertAdjacentElement('afterend', b);
   }
 
   // Fecha o aviso antes de abrir uma pergunta ao usuário
@@ -1452,6 +1476,7 @@
     btnDesfazer.textContent = '↩ Desfazer última correção' + (n ? ' (' + n + ')' : '');
     btnDesfazer.style.cssText = 'width:100%;margin-top:8px;padding:9px;border-radius:10px;font-weight:600;font-size:12.5px;border:1px solid ' +
       (n ? '#fd7e14;background:#fff7ed;color:#c2410c;cursor:pointer' : '#e4e6f2;background:#f7f8fc;color:#a3a8c3;cursor:default');
+    espelharDesfazer();
   }
   atualizarDesfazer();
 
@@ -1501,6 +1526,17 @@
     say('🧹 Gabarito desmarcado (' + n + ' marcações removidas).');
   }
 
+  // ---------- MODO COMPACTO (usado quando há um resultado na tela) ----------
+  const compacto = document.createElement('style');
+  compacto.textContent = '#omr-panel.omr-compacto .omr-body{max-height:calc(88vh - 120px)}' +
+    '#omr-panel.omr-compacto .omr-card:not(.open){margin-bottom:5px}' +
+    '#omr-panel.omr-compacto .omr-card:not(.open) .omr-sec{padding:6px 12px}' +
+    '#omr-panel.omr-compacto .omr-card:not(.open) .omr-sec small,#omr-panel.omr-compacto .omr-card:not(.open) .omr-badge{display:none}' +
+    '#omr-panel.omr-compacto .omr-card:not(.open) .omr-ico{width:24px;height:24px}' +
+    '#omr-panel.omr-compacto .omr-card:not(.open) .omr-ico svg{width:15px;height:15px}' +
+    '#omr-panel.omr-compacto .omr-card:not(.open) .omr-st b{font-size:12.5px}';
+  panel.appendChild(compacto);
+
   // ---------- GUIA RÁPIDO ----------
   const cor = (c, texto, extra) => '<div style="display:flex;gap:8px;align-items:flex-start;margin-top:5px"><i style="flex:none;width:16px;height:16px;border-radius:4px;margin-top:1px;' + (extra || 'background:' + c) + '"></i><span>' + texto + '</span></div>';
   const bloco = (titulo, linhas) => '<div style="margin-top:10px"><b style="color:#27225f">' + titulo + '</b>' + linhas.map(l => '<div style="margin-top:4px"><b>' + l[0] + ':</b> ' + l[1] + '</div>').join('') + '</div>';
@@ -1520,6 +1556,7 @@
       ['Corrigir', 'ajusta a tela conforme o cartão, após confirmação. Fica bloqueado se a quantidade lida não bater.'],
       ['Desfazer última correção', 'volta as presenças alteradas.']]) +
     bloco('No resultado', [
+      ['Seções de botões', 'recolhem depois da leitura. Clique no título para abrir de novo.'],
       ['Anterior / Próxima', 'percorre os itens para revisar.'],
       ['Usar o cartão', 'aplica na tela o que foi lido no cartão.'],
       ['Manter a tela', 'deixa a marcação como estava.'],
