@@ -2,7 +2,7 @@
 // @name         Leitor de Cartão-Resposta (Prova Fácil)
 // @homepage     https://github.com/wrobh1/leitor-cartao-script
 // @namespace    local.leitor.cartao
-// @version      3.6
+// @version      3.7
 // @updateURL    https://raw.githubusercontent.com/wrobh1/leitor-cartao-script/main/leitor-cartao.user.js
 // @downloadURL  https://raw.githubusercontent.com/wrobh1/leitor-cartao-script/main/leitor-cartao.user.js
 // @description  Lê as bolinhas do cartão-resposta (nominal e não nominal) e da lista de presença e marca/confere/corrige os checkboxes automaticamente.
@@ -491,28 +491,46 @@
         const sg = gaps.slice().sort((a, b) => a - b);
         const pitch = sg[0] > 0 ? sg[Math.floor((sg.length - 1) / 2)] : 0;
         if (pitch < 2.2 * D) continue;
-        let reg = 0;
-        for (const gp of gaps) { const k = gp / pitch; if (Math.round(k) >= 1 && Math.abs(k - Math.round(k)) < 0.18) reg++; }
-        if (reg / gaps.length < 0.8) continue;
-        const regular = mem.filter((m, i) => i === 0 || (() => { const k = (m.cy - mem[0].cy) / pitch; return Math.abs(k - Math.round(k)) < 0.18; })());
-        const score = regular.length;
-        if (!best || score > best.score) best = { score, D, pitch, x: col.mean, members: regular };
+        // O espaçamento entre as linhas pode variar dentro da mesma página (papel que escorrega
+        // no scanner, linha mais alta). Por isso cada linha é comparada com a ANTERIOR, e não com
+        // uma grade fixa contada desde a primeira bolinha.
+        const chain = longestChain(mem, pitch);
+        if (chain.length < 2 || chain.length / mem.length < 0.6) continue;
+        const score = chain.length;
+        if (!best || score > best.score) best = { score, D, pitch, x: col.mean, members: chain };
       }
     }
     if (!best) return null;
-    // completa linhas que faltaram no meio (bolinha toda rabiscada que não foi reconhecida)
-    const y0 = best.members[0].cy;
-    const last = best.members[best.members.length - 1].cy;
-    const n = Math.round((last - y0) / best.pitch) + 1;
-    const rows = [];
-    for (let k = 0; k < n; k++) {
-      const yk = y0 + k * best.pitch;
-      let near = null, nd = 1e9;
-      for (const m of best.members) { const d = Math.abs(m.cy - yk); if (d < nd) { nd = d; near = m; } }
-      if (near && nd <= 0.5 * best.D) rows.push({ cx: near.cx, cy: near.cy, found: true });
-      else rows.push({ cx: best.x, cy: yk, found: false });
+    // completa linhas que faltaram no meio (bolinha toda rabiscada que não foi reconhecida),
+    // posicionando-as entre as duas bolinhas vizinhas que foram encontradas
+    const m = best.members, rows = [{ cx: m[0].cx, cy: m[0].cy, found: true }];
+    for (let i = 1; i < m.length; i++) {
+      const a = m[i - 1], b = m[i];
+      const k = Math.max(1, Math.round((b.cy - a.cy) / best.pitch));
+      for (let j = 1; j < k; j++) rows.push({ cx: a.cx + (b.cx - a.cx) * j / k, cy: a.cy + (b.cy - a.cy) * j / k, found: false });
+      rows.push({ cx: b.cx, cy: b.cy, found: true });
     }
-    return { D: best.D, pitch: best.pitch, rows };
+    return { D: best.D, pitch: best.pitch, rows, found: m.length };
+  }
+
+  // Maior sequência de bolinhas cujas distâncias são compatíveis com linhas da lista
+  // (1, 2 ou 3 linhas de distância, com folga de 30%). Objetos soltos ficam de fora.
+  function longestChain(mem, pitch) {
+    const len = [], prev = [], err = [];
+    let end = 0;
+    for (let i = 0; i < mem.length; i++) {
+      len[i] = 1; prev[i] = -1; err[i] = 0;
+      for (let j = 0; j < i; j++) {
+        const r = (mem[i].cy - mem[j].cy) / pitch, k = Math.round(r);
+        if (k < 1 || k > 3 || Math.abs(r - k) > 0.3) continue;
+        const n = len[j] + 1, e = err[j] + Math.abs(r - k) + (k - 1);
+        if (n > len[i] || (n === len[i] && e < err[i])) { len[i] = n; prev[i] = j; err[i] = e; }
+      }
+      if (len[i] > len[end] || (len[i] === len[end] && err[i] < err[end])) end = i;
+    }
+    const out = [];
+    for (let i = end; i >= 0; i = prev[i]) out.unshift(mem[i]);
+    return out;
   }
 
   function analyzePresence(imgData) {
@@ -523,15 +541,26 @@
     for (const ratio of [0.85, 0.92, 0.96]) {
       const cands = getCandidates(g, W, H, ratio);
       const c = findPresenceColumn(cands, W);
-      if (c && (!col || c.rows.length > col.rows.length)) col = c;
-      if (col && col.rows.length >= 3) break;
+      // fica com a sensibilidade que reconheceu MAIS bolinhas de verdade
+      if (c && (!col || c.found > col.found || (c.found === col.found && c.rows.length < col.rows.length))) col = c;
+      if (col && col.found >= 3 && col.found === col.rows.length) break;
     }
     if (!col) return { ok: false, reason: 'Não encontrei as bolinhas da lista de presença nessa imagem.' };
     const R = col.D / 2;
-    const rows = col.rows.map(r => ({ ...r, score: cellScore(g, W, H, r.cx, r.cy, R) }));
+    const rows = col.rows.map(r => {
+      let cy = r.cy, score = cellScore(g, W, H, r.cx, cy, R);
+      if (!r.found) { // posição estimada: procura a mancha um pouco acima e abaixo
+        const folga = Math.round(0.2 * col.pitch);
+        for (let d = -folga; d <= folga; d++) {
+          const v = cellScore(g, W, H, r.cx, r.cy + d, R);
+          if (v > score) { score = v; cy = r.cy + d; }
+        }
+      }
+      return { ...r, cy, score };
+    });
     const mx = Math.max(...rows.map(r => r.score));
     const T = Math.min(0.3, Math.max(0.12, 0.5 * mx));
-    rows.forEach(r => { r.present = r.score >= T; r.weak = !r.present && r.score >= 0.07; });
+    rows.forEach(r => { r.present = r.score >= T; r.weak = !r.present && r.score >= 0.07; r.estimada = !r.found; });
     return { ok: true, rows, T, D: col.D };
   }
 
@@ -967,6 +996,10 @@
     }
     pages.sort((a, b) => a.pg - b.pg);
     if (!pages.length) throw new Error('Não encontrei a imagem da lista de presença nesta tela.');
+    // Página faltando no meio desalinharia a numeração de todas as seguintes
+    for (let i = 1; i < pages.length; i++) {
+      if (pages[i].pg !== pages[i - 1].pg + 1) throw new Error('A página ' + (pages[i - 1].pg + 1) + ' da lista não está carregada na tela. Abra todas as páginas e tente de novo.');
+    }
 
     let num = 1;
     if (pages[0].pg > 1) {
@@ -975,19 +1008,20 @@
       num = parseInt(v, 10);
       if (!(num >= 1)) throw new Error('Número inválido.');
     }
-    const rows = [], usadas = [];
+    const rows = [], usadas = [], porPagina = [];
     for (let i = 0; i < pages.length; i++) {
       say('⏳ Lendo a página ' + pages[i].pg + ' da lista…');
       const blob = await fetchBlob(pages[i].url);
       const r = analyzePresence(await blobToImageData(blob));
       if (!r.ok) {
-        if (i === pages.length - 1 && rows.length) break;
+        if (i === pages.length - 1 && rows.length) { porPagina.push('pág. ' + pages[i].pg + ': não lida'); break; }
         throw new Error('Página ' + pages[i].pg + ': ' + r.reason);
       }
       usadas.push(pages[i].pg);
-      for (const row of r.rows) rows.push({ num: num++, present: row.present, weak: row.weak });
+      porPagina.push('pág. ' + pages[i].pg + ': ' + num + ' a ' + (num + r.rows.length - 1));
+      for (const row of r.rows) rows.push({ num: num++, present: row.present, weak: row.weak, estimada: row.estimada });
     }
-    return { rows, usadas };
+    return { rows, usadas, porPagina, completa: pages[0].pg === 1 };
   }
 
   async function runPresenca(modo) {
@@ -1007,19 +1041,24 @@
         if (!it) { semLinha.push(r.num); continue; }
         if (it.cb.checked === r.present) {
           certas++;
-          mark(it.row, r.weak ? LARANJA : null);
+          mark(it.row, r.weak || r.estimada ? LARANJA : null);
           if (r.weak) dif.push({ it, txt: 'confere (ausente), mas há uma marca fraca no cartão', cor: LARANJA, aviso: true });
+          else if (r.estimada) dif.push({ it, txt: 'confere, mas a bolinha não foi reconhecida com clareza', cor: LARANJA, aviso: true });
         } else {
           dif.push({ it, r, txt: 'cartão: ' + (r.present ? 'presente' : 'ausente') + ' | tela: ' + (it.cb.checked ? 'presente' : 'ausente'), cor: AZUL });
         }
       }
       const mudar = dif.filter(d => !d.aviso);
+      // Se a quantidade lida não bate com a tela, alguma linha pode ter sido perdida
+      const ultimo = lido.rows.length ? lido.rows[lido.rows.length - 1].num : 0;
+      const maiorTela = Math.max(...info.map(x => x.num));
+      const alerta = (lido.completa && ultimo !== maiorTela) ? 'Li ' + ultimo + ' bolinhas, mas a lista da tela vai até o nº ' + maiorTela + '. Pode haver linha ou página não lida.' : '';
       const faixa = lido.rows.length ? 'candidatos ' + lido.rows[0].num + ' a ' + lido.rows[lido.rows.length - 1].num + ' (página' + (lido.usadas.length > 1 ? 's ' : ' ') + lido.usadas.join(', ') + ')' : '';
       let corrigidas = [];
       if (modo === 'corrigir' && mudar.length) {
         const linhas = mudar.slice(0, 12).map(d => '• ' + nome(d.it) + ': ' + (d.it.cb.checked ? 'presente' : 'ausente') + ' → ' + (d.r.present ? 'presente' : 'ausente'));
         if (mudar.length > 12) linhas.push('… e mais ' + (mudar.length - 12));
-        if (!confirm('Vou alterar ' + mudar.length + ' presença(s) (' + faixa + '):\n\n' + linhas.join('\n') + '\n\nConfirma?')) { say('Cancelado. Nada foi alterado.'); return; }
+        if (!confirm((alerta ? 'ATENÇÃO: ' + alerta + '\n\n' : '') + 'Vou alterar ' + mudar.length + ' presença(s) (' + faixa + '):\n\n' + linhas.join('\n') + '\n\nConfirma?')) { say('Cancelado. Nada foi alterado.'); return; }
         for (const d of mudar) {
           d.it.cb.disabled = false;
           setChecked(d.it.cb, d.r.present);
@@ -1040,8 +1079,10 @@
         else html += '<div style="margin-top:6px">Tudo certo: a lista bate com o cartão.</div>';
       }
       const avisos = dif.filter(d => d.aviso);
-      if (avisos.length) html += '<div style="margin-top:6px"><b>Marca fraca no cartão (confira):</b></div><ul style="margin:4px 0 0 16px;padding:0">' + avisos.map(item).join('') + '</ul>';
+      if (avisos.length) html += '<div style="margin-top:6px"><b>Confira no cartão (em laranja):</b></div><ul style="margin:4px 0 0 16px;padding:0">' + avisos.map(item).join('') + '</ul>';
       if (semLinha.length) html += '<div style="margin-top:6px;color:#fd7e14"><b>Atenção:</b> o cartão tem ' + semLinha.length + ' candidato(s) (nº ' + semLinha.slice(0, 8).join(', ') + (semLinha.length > 8 ? '…' : '') + ') que não existem na lista do sistema. Confira se a página certa está aberta.</div>';
+      if (alerta) html = '<div style="color:#fd7e14;margin-bottom:6px"><b>Atenção:</b> ' + alerta + '</div>' + html;
+      html += '<div style="margin-top:6px;font-size:12px;color:#555">Leitura por página: ' + lido.porPagina.join('; ') + '.</div>';
       say(html);
     } catch (e) {
       say('❌ ' + (e && e.message ? e.message : e));
