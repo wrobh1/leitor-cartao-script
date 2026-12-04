@@ -2,7 +2,7 @@
 // @name         Leitor de Cartão-Resposta (Prova Fácil)
 // @homepage     https://github.com/wrobh1/leitor-cartao-script
 // @namespace    local.leitor.cartao
-// @version      3.12
+// @version      3.13
 // @updateURL    https://raw.githubusercontent.com/wrobh1/leitor-cartao-script/main/leitor-cartao.user.js
 // @downloadURL  https://raw.githubusercontent.com/wrobh1/leitor-cartao-script/main/leitor-cartao.user.js
 // @description  Lê as bolinhas do cartão-resposta (nominal e não nominal) e da lista de presença e marca/confere/corrige os checkboxes automaticamente.
@@ -580,6 +580,39 @@
     return n ? d / n : 1;
   }
 
+  // Há algo escrito na linha de assinatura desta linha da lista?
+  // true = há escrita; false = linha em branco; null = não achei a linha (não gera alerta)
+  function lerAssinatura(g, W, H, cy, pitch) {
+    const x0 = Math.round(0.57 * W), x1 = Math.round(0.90 * W), meio = (x0 + x1) >> 1;
+    const folga = Math.max(2, Math.round(0.035 * pitch));
+    // procura o traço impresso, em cada metade separadamente (acompanha página inclinada)
+    function traco(a, b) {
+      let melhor = null;
+      for (let y = Math.max(folga, Math.round(cy)); y <= Math.min(H - 1 - folga, cy + 0.4 * pitch); y++) {
+        let n = 0, soma = 0;
+        for (let x = a; x < b; x++) {
+          let mn = 255;
+          for (let d = -1; d <= 1; d++) mn = Math.min(mn, g[(y + d) * W + x]);
+          if (mn < 180) { n++; soma += g[y * W + x]; }
+        }
+        const f = n / (b - a);
+        if (f >= 0.85 && (!melhor || soma / n < melhor.tom)) melhor = { y, tom: soma / n };
+      }
+      return melhor && melhor.y;
+    }
+    const ye = traco(x0, meio), yd = traco(meio, x1);
+    if (ye == null || yd == null || Math.abs(ye - yd) > 2 * folga) return null;
+    const ca = (x0 + meio) / 2, cb = (meio + x1) / 2;
+    let colunas = 0;
+    for (let x = x0; x < x1; x++) {
+      const linha = ye + (yd - ye) * (x - ca) / (cb - ca);
+      let n = 0;
+      for (let y = Math.max(0, Math.round(linha - 0.38 * pitch)); y < linha - folga; y++) if (g[y * W + x] < 190) n++;
+      if (n >= 2) colunas++;
+    }
+    return colunas >= 0.03 * (x1 - x0);
+  }
+
   function analyzePresence(imgData) {
     const W = imgData.width, H = imgData.height, px = imgData.data;
     const g = new Uint8Array(W * H);
@@ -619,7 +652,7 @@
           if (v > score) { score = v; cy = r.cy + d; }
         }
       }
-      return { ...r, cy, score };
+      return { ...r, cy, score, assin: lerAssinatura(g, W, H, cy, col.pitch) };
     });
     const mx = Math.max(...rows.map(r => r.score));
     const T = Math.min(0.3, Math.max(0.12, 0.5 * mx));
@@ -812,6 +845,7 @@
   msg.addEventListener('click', e => {
     const li = e.target.closest ? e.target.closest('li[data-q],li[data-t]') : null;
     if (!li) return;
+    if (nav) { irPara(nav.chaves.indexOf(chaveDe(li))); return; }
     if (li.hasAttribute('data-t')) {
       const el = alvos.get(li.getAttribute('data-t'));
       if (el) el.scrollIntoView({ behavior: 'smooth', block: 'center' });
@@ -820,6 +854,74 @@
     const campos = domInfo()[+li.getAttribute('data-q')];
     if (campos) rowOf(Object.values(campos)[0]).scrollIntoView({ behavior: 'smooth', block: 'center' });
   });
+
+  // ---------- NAVEGAÇÃO entre as divergências e avisos do resultado ----------
+  let nav = null; // { chaves, pos, barra }
+  const moldura = document.createElement('div');
+  moldura.id = 'omr-atual';
+  moldura.style.cssText = 'position:fixed;display:none;pointer-events:none;z-index:2147483646;border:4px dashed #c026d3;border-radius:8px;box-shadow:0 0 0 5px rgba(192,38,211,.25)';
+  moldura.innerHTML = '<b style="position:absolute;right:8px;top:-13px;background:#c026d3;color:#fff;font:700 11px Segoe UI,Arial,sans-serif;padding:2px 8px;border-radius:99px">▶ ATUAL</b>';
+  let alvoAtual = null; // função que devolve o elemento em destaque
+
+  // acompanha a rolagem da tela
+  setInterval(() => {
+    const el = alvoAtual && alvoAtual();
+    const r = el && el.isConnected && el.getBoundingClientRect();
+    if (!r || !r.height || panel.style.display === 'none') { moldura.style.display = 'none'; return; }
+    // não desenha fora da área visível da lista com rolagem
+    for (let p = el.parentElement; p && p !== document.body; p = p.parentElement) {
+      if (p.scrollHeight > p.clientHeight && /auto|scroll/.test(getComputedStyle(p).overflowY)) {
+        const c = p.getBoundingClientRect();
+        if (r.bottom <= c.top || r.top >= c.bottom) { moldura.style.display = 'none'; return; }
+        break;
+      }
+    }
+    Object.assign(moldura.style, { display: 'block', left: (r.left - 6) + 'px', top: (r.top - 6) + 'px', width: (r.width + 12) + 'px', height: (r.height + 12) + 'px' });
+  }, 80);
+
+  const chaveDe = li => li.hasAttribute('data-t') ? 't:' + li.getAttribute('data-t') : 'q:' + li.getAttribute('data-q');
+
+  function elementoDe(chave) {
+    const id = chave.slice(2);
+    if (chave[0] === 't') return alvos.get(id);
+    const campos = domInfo()[+id];
+    return campos ? rowOf(Object.values(campos)[0]) : null;
+  }
+
+  function irPara(pos) {
+    if (!nav) return;
+    const n = nav.chaves.length;
+    nav.pos = (pos + n) % n;
+    const chave = nav.chaves[nav.pos];
+    alvoAtual = () => elementoDe(chave);
+    if (!moldura.isConnected) document.body.appendChild(moldura);
+    const el = elementoDe(chave);
+    if (el) el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    msg.querySelectorAll('li[data-q],li[data-t]').forEach(li => { li.style.background = chaveDe(li) === chave ? '#f5d0fe' : ''; });
+    const li = Array.from(msg.querySelectorAll('li[data-q],li[data-t]')).find(x => chaveDe(x) === chave);
+    nav.barra.querySelector('span').textContent = (nav.pos + 1) + ' de ' + n + (li ? ' · nº ' + (parseInt(li.textContent.replace(/^\D+/, ''), 10) || '') : '');
+  }
+
+  function montarNavegacao() {
+    nav = null; alvoAtual = null; moldura.style.display = 'none';
+    const chaves = Array.from(new Set(Array.from(msg.querySelectorAll('li[data-q],li[data-t]')).map(chaveDe)));
+    if (!chaves.length) return;
+    // na ordem da lista (por número), mesmo quando o item aparece em grupos diferentes
+    chaves.sort((a, b) => parseInt(a.replace(/\D/g, ''), 10) - parseInt(b.replace(/\D/g, ''), 10));
+    const barra = document.createElement('div');
+    barra.id = 'omr-nav';
+    barra.style.cssText = 'position:sticky;top:-10px;display:flex;align-items:center;gap:6px;margin:0 0 8px;padding:6px 0;background:#fff;z-index:1';
+    const estilo = 'border:1px solid #c026d3;background:#fdf4ff;color:#86198f;font-weight:700;font-size:12px;padding:7px 10px;border-radius:8px;cursor:pointer';
+    barra.innerHTML = '<button type="button" data-p="-1" style="' + estilo + '">◀ Anterior</button><span style="flex:1;text-align:center;font-size:12px;font-weight:600">' + chaves.length + ' item(ns) para ver</span><button type="button" data-p="1" style="' + estilo + '">Próxima ▶</button>';
+    msg.insertBefore(barra, msg.firstChild);
+    nav = { chaves, pos: -1, barra };
+    barra.addEventListener('click', e => {
+      const b = e.target.closest('button');
+      if (!b) return;
+      const d = +b.getAttribute('data-p');
+      irPara(nav.pos < 0 ? (d > 0 ? 0 : nav.chaves.length - 1) : nav.pos + d);
+    });
+  }
 
   // ---- minimizar / fechar ----
   const bodyEl = panel.querySelector('#omr-body');
@@ -883,6 +985,7 @@
 
   function say(html) {
     msg.innerHTML = html;
+    montarNavegacao();
     if (html.startsWith('⏳')) { ocupado(html.slice(1).trim()); return; }
     if (!desde) return;
     // leitura muito rápida: mantém o aviso por um instante para o usuário perceber
@@ -1148,7 +1251,7 @@
       }
       usadas.push(pages[i].pg);
       porPagina.push('pág. ' + pages[i].pg + ': ' + num + ' a ' + (num + r.rows.length - 1));
-      for (const row of r.rows) rows.push({ num: num++, present: row.present, weak: row.weak, estimada: row.estimada });
+      for (const row of r.rows) rows.push({ num: num++, present: row.present, weak: row.weak, estimada: row.estimada, assin: row.assin });
     }
     return { rows, usadas, porPagina, completa: pages[0].pg === 1 };
   }
@@ -1182,6 +1285,13 @@
         }
       }
       const mudar = dif.filter(d => !d.aviso);
+      // Bolinha e assinatura que não combinam: só avisa, nunca altera nada
+      const revisar = [];
+      for (const r of lido.rows) {
+        const it = byNum.get(r.num);
+        if (!it || r.assin == null || r.present === r.assin) continue;
+        revisar.push({ it, cor: LARANJA, txt: r.present ? 'bolinha marcada, mas SEM assinatura' : 'bolinha vazia, mas há algo escrito na assinatura (pode ser "AUSENTE")' });
+      }
       // Se a quantidade lida não bate com a tela, alguma linha pode ter sido perdida
       const ultimo = lido.rows.length ? lido.rows[lido.rows.length - 1].num : 0;
       const maiorTela = Math.max(...info.map(x => x.num));
@@ -1221,6 +1331,7 @@
       }
       const avisos = dif.filter(d => d.aviso);
       if (avisos.length) html += '<div style="margin-top:6px"><b>Confira no cartão (em laranja):</b></div><ul style="margin:4px 0 0 16px;padding:0">' + avisos.map(item).join('') + '</ul>';
+      if (revisar.length) html += '<div style="margin-top:6px"><b>✍ Bolinha x assinatura (só revisar):</b></div><ul style="margin:4px 0 0 16px;padding:0">' + revisar.map(item).join('') + '</ul>';
       if (semLinha.length) html += '<div style="margin-top:6px;color:#fd7e14"><b>Atenção:</b> o cartão tem ' + semLinha.length + ' candidato(s) (nº ' + semLinha.slice(0, 8).join(', ') + (semLinha.length > 8 ? '…' : '') + ') que não existem na lista do sistema. Confira se a página certa está aberta.</div>';
       // Resumo no topo: presentes e ausentes conforme o que foi lido no cartão
       const presentes = lido.rows.filter(r => r.present).length;
@@ -1293,6 +1404,10 @@
     if (!Object.keys(dom).length) { say('❌ Não encontrei os campos do gabarito nesta tela.'); return; }
     if (!n) { say('Não há nada marcado.'); return; }
     if (!confirm('Desmarcar as ' + n + ' marcações do gabarito desta tela?')) return;
+    const marcadas = [];
+    Object.values(dom).forEach(campos => Object.values(campos).forEach(cb => { if (cb.checked) marcadas.push(cb.id); }));
+    limpeza = { tela: telaDoGabarito(), ids: marcadas };
+    atualizarRestaurar();
     Object.values(dom).forEach(campos => {
       const row = rowOf(Object.values(campos)[0]);
       mark(row, null);
@@ -1300,6 +1415,39 @@
     });
     say('🧹 Gabarito desmarcado (' + n + ' marcações removidas).');
   }
+
+  // ---------- DESFAZER o "Desmarcar tudo" ----------
+  let limpeza = null; // fica só na memória: recarregar a página apaga
+
+  // identifica o cartão aberto: endereço da tela + arquivo(s) da imagem (sem a assinatura temporária do link)
+  function telaDoGabarito() { return location.href + '|' + pageImageUrls().map(u => u.split('?')[0]).join('|'); }
+
+  const btnRestaurar = document.createElement('button');
+  btnRestaurar.id = 'omr-cundo';
+  btnRestaurar.type = 'button';
+  panel.querySelector('#omr-clear').insertAdjacentElement('afterend', btnRestaurar);
+
+  function atualizarRestaurar() {
+    btnRestaurar.textContent = limpeza ? '↩ Desfazer "Desmarcar tudo" (' + limpeza.ids.length + ')' : '';
+    btnRestaurar.style.cssText = 'display:' + (limpeza ? 'block' : 'none') + ';width:100%;margin-top:8px;padding:9px;border-radius:10px;font-weight:600;font-size:12.5px;border:1px solid #fd7e14;background:#fff7ed;color:#c2410c;cursor:pointer';
+  }
+  atualizarRestaurar();
+
+  function restaurarGabarito() {
+    if (!limpeza || emAndamento) return;
+    const porId = new Map();
+    Object.values(domInfo()).forEach(campos => Object.values(campos).forEach(cb => porId.set(cb.id, cb)));
+    if (telaDoGabarito() !== limpeza.tela || limpeza.ids.some(id => !porId.has(id))) { say('❌ Este não é o mesmo gabarito que foi desmarcado. Volte para ele para desfazer.'); return; }
+    // se o usuário marcou algo depois, avisa antes (essas marcações são mantidas)
+    const novas = Array.from(porId.values()).filter(cb => cb.checked && !limpeza.ids.includes(cb.id)).length;
+    if (!confirm('Restaurar as ' + limpeza.ids.length + ' marcações removidas?' + (novas ? '\n\nAtenção: há ' + novas + ' marcação(ões) feita(s) depois, que serão mantidas. Confira se alguma questão ficou com duas.' : ''))) return;
+    limpeza.ids.forEach(id => { const cb = porId.get(id); cb.disabled = false; setChecked(cb, true); });
+    const total = limpeza.ids.length;
+    limpeza = null;
+    atualizarRestaurar();
+    say('↩ Gabarito restaurado (' + total + ' marcações de volta).');
+  }
+  btnRestaurar.addEventListener('click', restaurarGabarito);
 
   // Seções: clique no título para abrir/fechar
   panel.querySelectorAll('.omr-sec').forEach(h => h.addEventListener('click', () => {
