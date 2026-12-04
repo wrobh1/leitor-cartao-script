@@ -2,7 +2,7 @@
 // @name         Leitor de Cartão-Resposta (Prova Fácil)
 // @homepage     https://github.com/wrobh1/leitor-cartao-script
 // @namespace    local.leitor.cartao
-// @version      3.13
+// @version      3.14
 // @updateURL    https://raw.githubusercontent.com/wrobh1/leitor-cartao-script/main/leitor-cartao.user.js
 // @downloadURL  https://raw.githubusercontent.com/wrobh1/leitor-cartao-script/main/leitor-cartao.user.js
 // @description  Lê as bolinhas do cartão-resposta (nominal e não nominal) e da lista de presença e marca/confere/corrige os checkboxes automaticamente.
@@ -845,6 +845,9 @@
   msg.addEventListener('click', e => {
     const li = e.target.closest ? e.target.closest('li[data-q],li[data-t]') : null;
     if (!li) return;
+    const botao = e.target.closest('button[data-acao]');
+    if (botao) { acaoNoItem(li, botao.getAttribute('data-acao')); return; }
+    if (e.target.closest('.omr-acoes')) return;
     if (nav) { irPara(nav.chaves.indexOf(chaveDe(li))); return; }
     if (li.hasAttribute('data-t')) {
       const el = alvos.get(li.getAttribute('data-t'));
@@ -857,6 +860,7 @@
 
   // ---------- NAVEGAÇÃO entre as divergências e avisos do resultado ----------
   let nav = null; // { chaves, pos, barra }
+  let resolviveis = null; // preenchido pela conferência da lista de presença antes de mostrar o resultado
   const moldura = document.createElement('div');
   moldura.id = 'omr-atual';
   moldura.style.cssText = 'position:fixed;display:none;pointer-events:none;z-index:2147483646;border:4px dashed #c026d3;border-radius:8px;box-shadow:0 0 0 5px rgba(192,38,211,.25)';
@@ -902,8 +906,55 @@
     nav.barra.querySelector('span').textContent = (nav.pos + 1) + ' de ' + n + (li ? ' · nº ' + (parseInt(li.textContent.replace(/^\D+/, ''), 10) || '') : '');
   }
 
+  function atualizarRevisao() {
+    if (!nav) return;
+    const total = nav.chaves.length, feitos = nav.revisados.size;
+    nav.barra.querySelector('#omr-prog').textContent = feitos === total ? '✅ Todos os ' + total + ' revisados' : feitos + ' de ' + total + ' revisados';
+    nav.barra.querySelector('#omr-prog-barra').style.width = (100 * feitos / total) + '%';
+    msg.querySelectorAll('li[data-q],li[data-t]').forEach(li => {
+      const chave = chaveDe(li), visto = nav.revisados.has(chave), escolha = nav.decisao.get(chave);
+      li.querySelectorAll('button[data-acao]').forEach(b => {
+        const a = b.getAttribute('data-acao');
+        const ativo = a === 'revisado' ? visto : a === escolha;
+        b.style.border = '1px solid ' + (ativo ? '#15803d' : '#c9cce0');
+        b.style.background = ativo ? '#15803d' : '#fff';
+        b.style.color = ativo ? '#fff' : '#27225f';
+        if (a === 'revisado') b.textContent = visto ? '✔ Revisado' : 'Marcar revisado';
+      });
+    });
+  }
+
+  function acaoNoItem(li, acao) {
+    if (!nav || emAndamento) return;
+    const chave = chaveDe(li);
+    if (acao === 'revisado') {
+      if (nav.revisados.has(chave)) nav.revisados.delete(chave); else nav.revisados.add(chave);
+      atualizarRevisao();
+      return;
+    }
+    const res = nav.res, d = res && res.itens.get(chave);
+    if (!d || (acao === 'cartao' && res.bloqueado)) return;
+    const it = presencaInfo().find(x => x.num === d.num);
+    if (!it || it.name !== d.name || location.href !== res.tela) { alert('Esta não é a mesma lista que foi conferida. Faça a conferência novamente.'); return; }
+    const quer = acao === 'cartao' ? d.cartao : d.original;
+    it.cb.disabled = false;
+    setChecked(it.cb, quer);
+    // o que foi aplicado pelo painel também pode ser desfeito pelo botão "Desfazer última correção"
+    const lote = res.lote, i = lote.itens.findIndex(x => x.num === d.num);
+    if (i >= 0) lote.itens.splice(i, 1);
+    if (acao === 'cartao') { lote.itens.push({ num: d.num, name: d.name, antes: d.original, depois: d.cartao }); desfazer = lote; }
+    atualizarDesfazer();
+    alvos.set(chave.slice(2), it.row);
+    mark(it.row, acao === 'cartao' ? '#198754' : null);
+    nav.decisao.set(chave, acao);
+    nav.revisados.add(chave);
+    atualizarRevisao();
+  }
+
   function montarNavegacao() {
     nav = null; alvoAtual = null; moldura.style.display = 'none';
+    const res = resolviveis;
+    resolviveis = null; // vale só para o resultado que está sendo montado agora
     const chaves = Array.from(new Set(Array.from(msg.querySelectorAll('li[data-q],li[data-t]')).map(chaveDe)));
     if (!chaves.length) return;
     // na ordem da lista (por número), mesmo quando o item aparece em grupos diferentes
@@ -914,7 +965,21 @@
     const estilo = 'border:1px solid #c026d3;background:#fdf4ff;color:#86198f;font-weight:700;font-size:12px;padding:7px 10px;border-radius:8px;cursor:pointer';
     barra.innerHTML = '<button type="button" data-p="-1" style="' + estilo + '">◀ Anterior</button><span style="flex:1;text-align:center;font-size:12px;font-weight:600">' + chaves.length + ' item(ns) para ver</span><button type="button" data-p="1" style="' + estilo + '">Próxima ▶</button>';
     msg.insertBefore(barra, msg.firstChild);
-    nav = { chaves, pos: -1, barra };
+    nav = { chaves, pos: -1, barra, res, revisados: new Set(), decisao: new Map() };
+    barra.style.flexWrap = 'wrap';
+    barra.insertAdjacentHTML('beforeend', '<div style="flex-basis:100%"><div id="omr-prog" style="font-size:12px;font-weight:600;text-align:center;margin-bottom:3px"></div><div style="height:6px;border-radius:99px;background:#ececf5;overflow:hidden"><i id="omr-prog-barra" style="display:block;height:100%;background:#16a34a;width:0"></i></div></div>');
+    msg.querySelectorAll('li[data-q],li[data-t]').forEach(li => {
+      const chave = chaveDe(li), caixa = document.createElement('div');
+      caixa.className = 'omr-acoes';
+      caixa.style.cssText = 'display:flex;flex-wrap:wrap;gap:5px;margin:4px 0 8px';
+      const botao = (acao, texto) => '<button type="button" data-acao="' + acao + '" style="font-size:11.5px;font-weight:600;padding:4px 8px;border-radius:7px;cursor:pointer">' + texto + '</button>';
+      let h = '';
+      // "usar o cartão" só aparece na divergência, e nunca quando a leitura está sob suspeita
+      if (res && res.itens.has(chave) && li.textContent.includes('| tela:')) h += (res.bloqueado ? '' : botao('cartao', 'Usar o cartão')) + botao('tela', 'Manter a tela');
+      caixa.innerHTML = h + botao('revisado', 'Marcar revisado');
+      li.appendChild(caixa);
+    });
+    atualizarRevisao();
     barra.addEventListener('click', e => {
       const b = e.target.closest('button');
       if (!b) return;
@@ -1343,8 +1408,13 @@
         (corrigidas.length ? quadro('Corrigidas', corrigidas.length, '#15803d', '#ecfdf3') : quadro('Divergências', mudar.length, mudar.length ? '#1d4ed8' : '#555b7a', mudar.length ? '#e8f0fe' : '#f3f4fa')) +
         '</div>' + html;
       if (travado) html = '<div style="margin-bottom:8px;padding:10px;border:2px solid #dc2626;border-radius:10px;background:#fff5f5;color:#b91c1c"><b>⛔ Correção bloqueada. Nada foi alterado.</b><br>' + bloqueio + ' Confira se todas as páginas estão abertas e se a lista é a desta tela.</div>' + html;
-      else if (bloqueio) html = '<div style="color:#fd7e14;margin-bottom:6px"><b>Atenção:</b> ' + bloqueio + '</div>' + html;
+      else if (bloqueio) html = '<div style="color:#fd7e14;margin-bottom:6px"><b>Atenção:</b> ' + bloqueio + ' Por isso, o botão "Usar o cartão" fica indisponível.</div>' + html;
       html += '<div style="margin-top:6px;font-size:12px;color:#555">Leitura por página: ' + lido.porPagina.join('; ') + '.</div>';
+      // divergências que o usuário pode resolver direto no painel
+      if (modo === 'conferir') {
+        resolviveis = { tela: location.href, bloqueado: !!bloqueio, lote: { tela: location.href, itens: [] }, itens: new Map() };
+        for (const d of mudar) resolviveis.itens.set('t:p' + d.it.num, { num: d.it.num, name: d.it.name, cartao: d.r.present, original: d.it.cb.checked });
+      }
       say(html);
     } catch (e) {
       say('❌ ' + (e && e.message ? e.message : e));
@@ -1415,6 +1485,43 @@
     });
     say('🧹 Gabarito desmarcado (' + n + ' marcações removidas).');
   }
+
+  // ---------- GUIA RÁPIDO ----------
+  const cor = (c, texto, extra) => '<div style="display:flex;gap:8px;align-items:flex-start;margin-top:5px"><i style="flex:none;width:16px;height:16px;border-radius:4px;margin-top:1px;' + (extra || 'background:' + c) + '"></i><span>' + texto + '</span></div>';
+  const bloco = (titulo, linhas) => '<div style="margin-top:10px"><b style="color:#27225f">' + titulo + '</b>' + linhas.map(l => '<div style="margin-top:4px"><b>' + l[0] + ':</b> ' + l[1] + '</div>').join('') + '</div>';
+  const guia = document.createElement('div');
+  guia.id = 'omr-guia';
+  guia.style.cssText = 'margin-bottom:10px';
+  guia.innerHTML = '<button type="button" id="omr-guia-btn" aria-expanded="false" style="width:100%;padding:9px;border-radius:10px;border:1px solid #c9c4ee;background:#fff;color:#4f46e5;font-weight:700;font-size:12.5px;cursor:pointer">❓ Guia rápido</button>' +
+    '<div id="omr-guia-texto" style="display:none;margin-top:6px;padding:4px 12px 12px;background:#fff;border:1px solid #e4e6f2;border-radius:12px;font-size:12px;line-height:1.45">' +
+    bloco('Cartão-resposta (nominal e não nominal)', [
+      ['Ler cartão e marcar gabarito', 'lê a imagem e marca as respostas na tela.'],
+      ['Conferir', 'compara o cartão com a tela, sem alterar nada.'],
+      ['Corrigir', 'altera só o que estiver diferente do cartão.'],
+      ['Desmarcar tudo', 'limpa o gabarito. Dá para desfazer logo em seguida.'],
+      ['Ler marcações de um arquivo externo', 'usa uma imagem de cartão salva no computador.']]) +
+    bloco('Lista de presença', [
+      ['Conferir', 'mostra as diferenças, sem alterar nada.'],
+      ['Corrigir', 'ajusta a tela conforme o cartão, após confirmação. Fica bloqueado se a quantidade lida não bater.'],
+      ['Desfazer última correção', 'volta as presenças alteradas.']]) +
+    bloco('No resultado', [
+      ['Anterior / Próxima', 'percorre os itens para revisar.'],
+      ['Usar o cartão', 'aplica na tela o que foi lido no cartão.'],
+      ['Manter a tela', 'deixa a marcação como estava.'],
+      ['Marcar revisado', 'conta o item no progresso.']]) +
+    '<div style="margin-top:10px"><b style="color:#27225f">Cores</b>' +
+    cor('#0d6efd', '<b>Azul:</b> divergência entre cartão e tela (no cartão-resposta, também questão em branco).') +
+    cor('#fd7e14', '<b>Laranja:</b> precisa validar (marca fraca, dupla ou pouco clara).') +
+    cor('#198754', '<b>Verde:</b> alterado pelo assistente.') +
+    cor('', '<b>Moldura roxa:</b> item que você está vendo agora.', 'border:2px dashed #c026d3') +
+    '<div style="margin-top:6px">Os avisos de <b>bolinha x assinatura</b> são só para revisão e não alteram nada. Confira sempre antes de salvar.</div></div></div>';
+  panel.querySelector('.omr-card').insertAdjacentElement('beforebegin', guia);
+  guia.querySelector('#omr-guia-btn').addEventListener('click', e => {
+    const t = guia.querySelector('#omr-guia-texto'), abrir = t.style.display === 'none';
+    t.style.display = abrir ? 'block' : 'none';
+    e.currentTarget.textContent = abrir ? '✕ Fechar o guia' : '❓ Guia rápido';
+    e.currentTarget.setAttribute('aria-expanded', String(abrir));
+  });
 
   // ---------- DESFAZER o "Desmarcar tudo" ----------
   let limpeza = null; // fica só na memória: recarregar a página apaga
