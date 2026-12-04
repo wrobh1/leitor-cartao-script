@@ -2,7 +2,7 @@
 // @name         Leitor de Cartão-Resposta (Prova Fácil)
 // @homepage     https://github.com/wrobh1/leitor-cartao-script
 // @namespace    local.leitor.cartao
-// @version      3.16
+// @version      3.17
 // @updateURL    https://raw.githubusercontent.com/wrobh1/leitor-cartao-script/main/leitor-cartao.user.js
 // @downloadURL  https://raw.githubusercontent.com/wrobh1/leitor-cartao-script/main/leitor-cartao.user.js
 // @description  Lê as bolinhas do cartão-resposta (nominal e não nominal) e da lista de presença e marca/confere/corrige os checkboxes automaticamente.
@@ -851,11 +851,7 @@
     if (botao) { acaoNoItem(li, botao.getAttribute('data-acao')); return; }
     if (e.target.closest('.omr-acoes')) return;
     if (nav) { irPara(nav.chaves.indexOf(chaveDe(li))); return; }
-    if (li.hasAttribute('data-t')) {
-      const el = alvos.get(li.getAttribute('data-t'));
-      if (el) el.scrollIntoView({ behavior: 'smooth', block: 'center' });
-      return;
-    }
+    if (li.hasAttribute('data-t')) { irParaCandidato(li.getAttribute('data-t')); return; }
     const campos = domInfo()[+li.getAttribute('data-q')];
     if (campos) rowOf(Object.values(campos)[0]).scrollIntoView({ behavior: 'smooth', block: 'center' });
   });
@@ -889,7 +885,7 @@
 
   function elementoDe(chave) {
     const id = chave.slice(2);
-    if (chave[0] === 't') return alvos.get(id);
+    if (chave[0] === 't') return elementoAtualizado(id);
     const campos = domInfo()[+id];
     return campos ? rowOf(Object.values(campos)[0]) : null;
   }
@@ -901,8 +897,8 @@
     const chave = nav.chaves[nav.pos];
     alvoAtual = () => elementoDe(chave);
     if (!moldura.isConnected) document.body.appendChild(moldura);
-    const el = elementoDe(chave);
-    if (el) el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    if (chave[0] === 't') irParaCandidato(chave.slice(2)); // muda de página sozinho, se precisar
+    else { const el = elementoDe(chave); if (el) el.scrollIntoView({ behavior: 'smooth', block: 'center' }); }
     const primeiro = Array.from(msg.querySelectorAll('li[data-q],li[data-t]')).find(x => chaveDe(x) === chave);
     if (primeiro && primeiro.closest('#omr-sig')) abrirAssinaturas(true); // o item atual precisa estar visível
     msg.querySelectorAll('li[data-q],li[data-t]').forEach(li => { li.style.background = chaveDe(li) === chave ? '#f5d0fe' : ''; });
@@ -939,7 +935,7 @@
     });
   }
 
-  function acaoNoItem(li, acao) {
+  async function acaoNoItem(li, acao) {
     if (!nav || emAndamento) return;
     const chave = chaveDe(li);
     if (acao === 'revisado') {
@@ -949,7 +945,8 @@
     }
     const res = nav.res, d = res && res.itens.get(chave);
     if (!d || (acao === 'cartao' && res.bloqueado)) return;
-    const it = presencaInfo().find(x => x.num === d.num);
+    let it = presencaInfo().find(x => x.num === d.num && visivel(x.row));
+    if (!it) { await irParaCandidato('p' + d.num); it = presencaInfo().find(x => x.num === d.num); }
     if (!it || it.name !== d.name || location.href !== res.tela) { alert('Esta não é a mesma lista que foi conferida. Faça a conferência novamente.'); return; }
     const quer = acao === 'cartao' ? d.cartao : d.original;
     it.cb.disabled = false;
@@ -960,7 +957,7 @@
     if (acao === 'cartao') { lote.itens.push({ num: d.num, name: d.name, antes: d.original, depois: d.cartao }); desfazer = lote; }
     atualizarDesfazer();
     alvos.set(chave.slice(2), it.row);
-    mark(it.row, acao === 'cartao' ? '#198754' : null);
+    marcarP(it.num, it.row, acao === 'cartao' ? '#198754' : null);
     nav.decisao.set(chave, acao);
     nav.revisados.add(chave);
     atualizarRevisao();
@@ -1292,6 +1289,149 @@
   // ---------- LISTA DE PRESENÇA (tela) ----------
   const alvos = new Map(); // para "clicar na lista e ir até a linha"
 
+  // ---------- NAVEGAÇÃO AUTOMÁTICA ENTRE AS PÁGINAS DA LISTA DE PRESENÇA ----------
+  // Se o sistema usar um paginador que o script não reconhece, é só ajustar este seletor.
+  const PAG_RAIZ = '.pagination,[class*="paginat"],[class*="Paginat"],[class*="pager"],[class*="Pager"],nav[aria-label*="pagin" i],.dataTables_paginate,.MuiPagination-root,.ant-pagination,.v-pagination,.p-paginator';
+  const marcasPresenca = new Map(); // nº do candidato -> cor do destaque (para reaplicar quando a página é redesenhada)
+  const ultimaBusca = {};
+  let navToken = 0; // um clique novo cancela a navegação anterior
+
+  const dormir = ms => new Promise(r => setTimeout(r, ms));
+  const visivel = el => !!(el && el.isConnected && el.getClientRects().length);
+  const visiveis = () => presencaInfo().filter(x => visivel(x.row));
+  const linhaVisivel = n => visiveis().find(x => x.num === n) || null;
+  const assinaturaPag = () => visiveis().map(x => x.num).join(',');
+
+  function marcarP(num, row, cor) {
+    if (cor) marcasPresenca.set(num, cor); else marcasPresenca.delete(num);
+    mark(row, cor);
+  }
+
+  // O sistema pode redesenhar a lista ao trocar de página e apagar os destaques: põe de volta
+  function reaplicarMarcas() {
+    if (!marcasPresenca.size) return;
+    for (const it of presencaInfo()) {
+      const cor = marcasPresenca.get(it.num);
+      if (cor) { alvos.set('p' + it.num, it.row); mark(it.row, cor); }
+      else if (it.row.style.getPropertyValue('outline') && it.row.style.getPropertyPriority('outline') === 'important') mark(it.row, null); // linha reaproveitada por outro candidato
+    }
+  }
+  let tReaplicar = 0;
+  new MutationObserver(muts => {
+    if (!marcasPresenca.size || muts.every(m => panel.contains(m.target))) return;
+    clearTimeout(tReaplicar);
+    tReaplicar = setTimeout(reaplicarMarcas, 250);
+  }).observe(document.body, { childList: true, subtree: true });
+
+  function desabilitado(el) {
+    const li = el.closest ? el.closest('li') : null;
+    return !!(el.disabled || el.getAttribute('aria-disabled') === 'true' || /\bdisabled\b/i.test(el.className || '') || (li && /\bdisabled\b/i.test(li.className || '')));
+  }
+
+  // Acha os botões do paginador: próxima, anterior e páginas numeradas
+  function controlesPagina() {
+    const raizes = Array.from(document.querySelectorAll(PAG_RAIZ)).filter(r => !panel.contains(r));
+    const escopos = raizes.length ? raizes : [document.body];
+    const prox = [], ant = [], num = new Map();
+    escopos.forEach(r => r.querySelectorAll('a,button,[role="button"],li').forEach(el => {
+      if (panel.contains(el) || !visivel(el)) return;
+      if (el.tagName === 'LI' && el.querySelector('a,button')) return; // o clique vai no a/button de dentro
+      const bruto = (el.textContent || '').trim();
+      const t = ((el.getAttribute('aria-label') || '') + ' ' + (el.getAttribute('title') || '') + ' ' + bruto).toLowerCase();
+      if (raizes.length && /^\d{1,3}$/.test(bruto)) { num.set(parseInt(bruto, 10), el); return; }
+      if (/últim|ultim|last|primeir|first/.test(t)) return;
+      if (/próxim|proxim|next/.test(t) || /^[›>→]+$/.test(bruto) || bruto === '»') prox.push(el);
+      else if (/anterior|previous|\bprev/.test(t) || /^[‹<←]+$/.test(bruto) || bruto === '«') ant.push(el);
+    }));
+    return { prox: prox.find(e => !desabilitado(e)) || null, ant: ant.find(e => !desabilitado(e)) || null, num };
+  }
+
+  // Clica no paginador e espera a lista mudar de verdade
+  async function trocarPagina(el, cancelado) {
+    const antes = assinaturaPag();
+    el.click();
+    const t0 = Date.now();
+    while (Date.now() - t0 < 3000) {
+      await dormir(100);
+      if (cancelado()) return false;
+      const agora = assinaturaPag();
+      if (agora && agora !== antes) { await dormir(150); return true; }
+    }
+    return false;
+  }
+
+  // Procura o candidato em todas as páginas: 1) pulo direto, 2) passo a passo na direção certa, 3) varredura completa
+  async function localizarCandidato(num, cancelado) {
+    let it = linhaVisivel(num);
+    if (it) return it;
+    const vis = visiveis();
+    if (vis.length) {
+      const botao = controlesPagina().num.get(Math.ceil(num / vis.length));
+      if (botao && !desabilitado(botao)) { await trocarPagina(botao, cancelado); if (cancelado()) return null; it = linhaVisivel(num); if (it) return it; }
+    }
+    let vazias = 0, andou = false;
+    for (let i = 0; i < 80 && !cancelado(); i++) {
+      const v = visiveis();
+      if (!v.length) { if (++vazias > 10) break; await dormir(200); continue; }
+      const ns = v.map(x => x.num), min = Math.min(...ns), max = Math.max(...ns);
+      if (num >= min && num <= max) break;
+      const ctl = controlesPagina(), botao = num > max ? ctl.prox : ctl.ant;
+      if (!botao || !(await trocarPagina(botao, cancelado))) break;
+      andou = true;
+      it = linhaVisivel(num); if (it) return it;
+    }
+    if (cancelado()) return null;
+    for (const dir of ['ant', 'prox']) {
+      for (let i = 0; i < 80 && !cancelado(); i++) {
+        const botao = controlesPagina()[dir];
+        if (!botao || !(await trocarPagina(botao, cancelado))) break;
+        it = linhaVisivel(num); if (it) return it;
+      }
+    }
+    return linhaVisivel(num);
+  }
+
+  function piscar(el) {
+    if (el && el.animate) el.animate([{ boxShadow: '0 0 0 0 #c026d3' }, { boxShadow: '0 0 0 12px rgba(192,38,211,0)' }], { duration: 900, iterations: 2 });
+  }
+
+  // Vai até o candidato (mudando de página se preciso), rola e destaca
+  async function irParaCandidato(id) {
+    const num = parseInt(String(id).replace(/\D/g, ''), 10);
+    if (!(num >= 1) || emAndamento) return null;
+    const meu = ++navToken, cancelado = () => meu !== navToken;
+    let it = linhaVisivel(num);
+    if (!it) {
+      ocupado('Abrindo a página do candidato ' + num + '…');
+      try { it = await localizarCandidato(num, cancelado); }
+      finally { if (!cancelado()) ocupado(null); }
+      if (cancelado()) return null;
+      if (!it) {
+        ocupado('Não achei o candidato ' + num + ' em nenhuma página. Abra a página dele manualmente.');
+        setTimeout(() => { if (navToken === meu) ocupado(null); }, 3500);
+        return null;
+      }
+      reaplicarMarcas();
+      it = linhaVisivel(num) || it;
+    }
+    alvos.set('p' + num, it.row);
+    it.row.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    piscar(it.cb);
+    return it;
+  }
+
+  // Devolve a linha atual do candidato (o elemento antigo some quando a página é redesenhada)
+  function elementoAtualizado(id) {
+    const el = alvos.get(id);
+    if (visivel(el)) return el;
+    const agora = Date.now();
+    if (agora - (ultimaBusca[id] || 0) < 600) return el && el.isConnected ? el : null;
+    ultimaBusca[id] = agora;
+    const it = linhaVisivel(parseInt(String(id).replace(/\D/g, ''), 10));
+    if (it) { alvos.set(id, it.row); return it.row; }
+    return el && el.isConnected ? el : null;
+  }
+
   // Acha, na tela, as linhas "número + caixinha + nome" da lista de presença
   function presencaInfo() {
     const cbs = Array.from(document.querySelectorAll('input[type="checkbox"]')).filter(cb => !/^\d+:\d+$/.test(cb.id || ''));
@@ -1376,12 +1516,13 @@
       const dif = [], semLinha = [];
       let certas = 0;
       alvos.clear();
+      marcasPresenca.clear();
       for (const r of lido.rows) {
         const it = byNum.get(r.num);
         if (!it) { semLinha.push(r.num); continue; }
         if (it.cb.checked === r.present) {
           certas++;
-          mark(it.row, r.weak || r.estimada ? LARANJA : null);
+          marcarP(it.num, it.row, r.weak || r.estimada ? LARANJA : null);
           if (r.weak) dif.push({ it, txt: 'confere (ausente), mas há uma marca fraca no cartão', cor: LARANJA, aviso: true });
           else if (r.estimada) dif.push({ it, txt: 'confere, mas a bolinha não foi reconhecida com clareza', cor: LARANJA, aviso: true });
         } else {
@@ -1418,10 +1559,10 @@
           d.it.cb.disabled = false;
           setChecked(d.it.cb, d.r.present);
           corrigidas.push({ it: d.it, txt: (d.r.present ? 'ausente → presente' : 'presente → ausente'), cor: VERDE });
-          mark(d.it.row, VERDE);
+          marcarP(d.it.num, d.it.row, VERDE);
         }
       } else {
-        for (const d of mudar) mark(d.it.row, AZUL);
+        for (const d of mudar) marcarP(d.it.num, d.it.row, AZUL);
       }
       const item = (p, k) => { const id = 'p' + p.it.num; alvos.set(id, p.it.row); return '<li data-t="' + id + '" title="Clique para ir até o candidato" style="cursor:pointer;font-weight:bold;color:' + p.cor + '">' + nome(p.it) + ': ' + p.txt + '</li>'; };
       let html;
@@ -1495,7 +1636,7 @@
       const it = byNum.get(d.num);
       it.cb.disabled = false;
       setChecked(it.cb, d.antes);
-      mark(it.row, null);
+      marcarP(d.num, it.row, null);
       alvos.set('p' + d.num, it.row);
       return '<li data-t="p' + d.num + '" style="cursor:pointer">' + d.num + ' - ' + (d.name || '').slice(0, 30).replace(/</g, '&lt;') + ': voltou para ' + (d.antes ? 'presente' : 'ausente') + '</li>';
     });
@@ -1557,7 +1698,7 @@
       ['Desfazer última correção', 'volta as presenças alteradas.']]) +
     bloco('No resultado', [
       ['Seções de botões', 'recolhem depois da leitura. Clique no título para abrir de novo.'],
-      ['Anterior / Próxima', 'percorre os itens para revisar.'],
+      ['Anterior / Próxima', 'percorre os itens para revisar; na lista de presença, abre sozinho a página do candidato.'],
       ['Usar o cartão', 'aplica na tela o que foi lido no cartão.'],
       ['Manter a tela', 'deixa a marcação como estava.'],
       ['Marcar revisado', 'conta o item no progresso.']]) +
