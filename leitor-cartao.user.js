@@ -2,7 +2,7 @@
 // @name         Leitor de Cartão-Resposta (Prova Fácil)
 // @homepage     https://github.com/wrobh1/leitor-cartao-script
 // @namespace    local.leitor.cartao
-// @version      3.14
+// @version      3.15
 // @updateURL    https://raw.githubusercontent.com/wrobh1/leitor-cartao-script/main/leitor-cartao.user.js
 // @downloadURL  https://raw.githubusercontent.com/wrobh1/leitor-cartao-script/main/leitor-cartao.user.js
 // @description  Lê as bolinhas do cartão-resposta (nominal e não nominal) e da lista de presença e marca/confere/corrige os checkboxes automaticamente.
@@ -843,6 +843,8 @@
   const msg = panel.querySelector('#omr-msg');
   // Clicar numa questão da lista leva até ela
   msg.addEventListener('click', e => {
+    const sig = e.target.closest ? e.target.closest('#omr-sig-btn') : null;
+    if (sig) { abrirAssinaturas(sig.getAttribute('aria-expanded') !== 'true'); return; }
     const li = e.target.closest ? e.target.closest('li[data-q],li[data-t]') : null;
     if (!li) return;
     const botao = e.target.closest('button[data-acao]');
@@ -901,9 +903,22 @@
     if (!moldura.isConnected) document.body.appendChild(moldura);
     const el = elementoDe(chave);
     if (el) el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    const primeiro = Array.from(msg.querySelectorAll('li[data-q],li[data-t]')).find(x => chaveDe(x) === chave);
+    if (primeiro && primeiro.closest('#omr-sig')) abrirAssinaturas(true); // o item atual precisa estar visível
     msg.querySelectorAll('li[data-q],li[data-t]').forEach(li => { li.style.background = chaveDe(li) === chave ? '#f5d0fe' : ''; });
     const li = Array.from(msg.querySelectorAll('li[data-q],li[data-t]')).find(x => chaveDe(x) === chave);
     nav.barra.querySelector('span').textContent = (nav.pos + 1) + ' de ' + n + (li ? ' · nº ' + (parseInt(li.textContent.replace(/^\D+/, ''), 10) || '') : '');
+  }
+
+  // grupo "bolinha x assinatura": começa recolhido para não poluir listas grandes
+  function rotuloAssinatura(n, aberto) { return (aberto ? '▾' : '▸') + ' ✍ Bolinha x assinatura: ' + n + (n > 1 ? ' avisos' : ' aviso') + ' (' + (aberto ? 'ocultar' : 'mostrar') + ')'; }
+
+  function abrirAssinaturas(abrir) {
+    const b = msg.querySelector('#omr-sig-btn'), l = msg.querySelector('#omr-sig');
+    if (!b || !l) return;
+    l.style.display = abrir ? 'block' : 'none';
+    b.setAttribute('aria-expanded', String(abrir));
+    b.textContent = rotuloAssinatura(+b.getAttribute('data-n'), abrir);
   }
 
   function atualizarRevisao() {
@@ -1396,7 +1411,7 @@
       }
       const avisos = dif.filter(d => d.aviso);
       if (avisos.length) html += '<div style="margin-top:6px"><b>Confira no cartão (em laranja):</b></div><ul style="margin:4px 0 0 16px;padding:0">' + avisos.map(item).join('') + '</ul>';
-      if (revisar.length) html += '<div style="margin-top:6px"><b>✍ Bolinha x assinatura (só revisar):</b></div><ul style="margin:4px 0 0 16px;padding:0">' + revisar.map(item).join('') + '</ul>';
+      if (revisar.length) html += '<button type="button" id="omr-sig-btn" aria-expanded="false" data-n="' + revisar.length + '" style="width:100%;margin-top:8px;padding:8px 10px;text-align:left;border-radius:9px;border:1px solid #fdba74;background:#fff7ed;color:#9a3412;font-weight:700;font-size:12px;cursor:pointer">' + rotuloAssinatura(revisar.length, false) + '</button><ul id="omr-sig" style="display:none;margin:6px 0 0 16px;padding:0">' + revisar.map(item).join('') + '</ul>';
       if (semLinha.length) html += '<div style="margin-top:6px;color:#fd7e14"><b>Atenção:</b> o cartão tem ' + semLinha.length + ' candidato(s) (nº ' + semLinha.slice(0, 8).join(', ') + (semLinha.length > 8 ? '…' : '') + ') que não existem na lista do sistema. Confira se a página certa está aberta.</div>';
       // Resumo no topo: presentes e ausentes conforme o que foi lido no cartão
       const presentes = lido.rows.filter(r => r.present).length;
@@ -1514,7 +1529,7 @@
     cor('#fd7e14', '<b>Laranja:</b> precisa validar (marca fraca, dupla ou pouco clara).') +
     cor('#198754', '<b>Verde:</b> alterado pelo assistente.') +
     cor('', '<b>Moldura roxa:</b> item que você está vendo agora.', 'border:2px dashed #c026d3') +
-    '<div style="margin-top:6px">Os avisos de <b>bolinha x assinatura</b> são só para revisão e não alteram nada. Confira sempre antes de salvar.</div></div></div>';
+    '<div style="margin-top:6px">Os avisos de <b>bolinha x assinatura</b> começam recolhidos (clique para mostrar), são só para revisão e não alteram nada. Confira sempre antes de salvar.</div></div></div>';
   panel.querySelector('.omr-card').insertAdjacentElement('beforebegin', guia);
   guia.querySelector('#omr-guia-btn').addEventListener('click', e => {
     const t = guia.querySelector('#omr-guia-texto'), abrir = t.style.display === 'none';
