@@ -2,7 +2,7 @@
 // @name         Leitor de Cartão-Resposta (Prova Fácil)
 // @homepage     https://github.com/wrobh1/leitor-cartao-script
 // @namespace    local.leitor.cartao
-// @version      3.7
+// @version      3.8
 // @updateURL    https://raw.githubusercontent.com/wrobh1/leitor-cartao-script/main/leitor-cartao.user.js
 // @downloadURL  https://raw.githubusercontent.com/wrobh1/leitor-cartao-script/main/leitor-cartao.user.js
 // @description  Lê as bolinhas do cartão-resposta (nominal e não nominal) e da lista de presença e marca/confere/corrige os checkboxes automaticamente.
@@ -533,20 +533,83 @@
     return out;
   }
 
+  // Procura uma bolinha que ficou de fora ANTES da primeira ou DEPOIS da última da coluna
+  // (por exemplo, com um risco de caneta encostado nela). Sem isso a numeração desanda.
+  function completarPontas(g, W, H, col) {
+    const R = col.D / 2;
+    for (const dir of [-1, 1]) {
+      for (let n = 0; n < 2; n++) {
+        const base = dir < 0 ? col.rows[0] : col.rows[col.rows.length - 1];
+        const achou = procurarBolinha(g, W, H, base.cx, base.cy + dir * col.pitch, R, 0.3 * col.pitch);
+        if (!achou) break;
+        const row = { cx: achou.cx, cy: achou.cy, found: true };
+        if (dir < 0) col.rows.unshift(row); else col.rows.push(row);
+      }
+    }
+  }
+
+  // Bolinha = contorno circular quase completo, com papel branco em volta (texto e assinatura não passam)
+  function procurarBolinha(g, W, H, x0, y0, R, folga) {
+    let best = null;
+    const passo = Math.max(1, Math.round(R / 7));
+    for (let y = Math.round(y0 - folga); y <= y0 + folga; y += passo) {
+      for (let x = Math.round(x0 - 0.6 * R); x <= x0 + 0.6 * R; x += passo) {
+        if (x < 2 * R || y < 2 * R || x >= W - 2 * R || y >= H - 2 * R) continue;
+        const fill = cellScore(g, W, H, x, y, R);
+        if (fill > 0.05 && fill < 0.25) continue;
+        const ring = Math.max(...[0.8, 0.9, 1, 1.1].map(m => ringFraction(g, W, H, x, y, m * R)));
+        if (ring < (fill <= 0.05 ? 0.8 : 0.9)) continue; // bolinha vazia tem contorno claro
+        const sujeira = fracaoEscura(g, W, H, x, y, 1.4 * R, 2 * R);
+        if (sujeira > 0.05) continue;
+        const nota = ring - sujeira + fill - Math.abs(y - y0) / (10 * folga);
+        if (!best || nota > best.nota) best = { cx: x, cy: y, nota };
+      }
+    }
+    return best;
+  }
+
+  function fracaoEscura(g, W, H, cx, cy, r1, r2) {
+    let n = 0, d = 0;
+    for (let y = Math.floor(cy - r2); y <= cy + r2; y++) {
+      for (let x = Math.floor(cx - r2); x <= cx + r2; x++) {
+        if (x < 0 || y < 0 || x >= W || y >= H) continue;
+        const q = (x - cx) * (x - cx) + (y - cy) * (y - cy);
+        if (q >= r1 * r1 && q <= r2 * r2) { n++; if (g[y * W + x] < 190) d++; }
+      }
+    }
+    return n ? d / n : 1;
+  }
+
   function analyzePresence(imgData) {
     const W = imgData.width, H = imgData.height, px = imgData.data;
     const g = new Uint8Array(W * H);
     for (let i = 0, j = 0; i < g.length; i++, j += 4) g[i] = (px[j] * 0.299 + px[j + 1] * 0.587 + px[j + 2] * 0.114) | 0;
-    let col = null;
+    // Cada sensibilidade pode deixar escapar uma bolinha diferente, por isso juntamos o que
+    // TODAS encontraram antes de montar a coluna.
+    const cands = [];
     for (const ratio of [0.85, 0.92, 0.96]) {
-      const cands = getCandidates(g, W, H, ratio);
-      const c = findPresenceColumn(cands, W);
-      // fica com a sensibilidade que reconheceu MAIS bolinhas de verdade
-      if (c && (!col || c.found > col.found || (c.found === col.found && c.rows.length < col.rows.length))) col = c;
-      if (col && col.found >= 3 && col.found === col.rows.length) break;
+      for (const n of getCandidates(g, W, H, ratio)) {
+        if (!cands.some(o => Math.hypot(o.cx - n.cx, o.cy - n.cy) < 0.5 * Math.max(o.s, n.s))) cands.push(n);
+      }
     }
+    const col = findPresenceColumn(cands, W);
     if (!col) return { ok: false, reason: 'Não encontrei as bolinhas da lista de presença nessa imagem.' };
     const R = col.D / 2;
+    // Descarta nas pontas o que não é bolinha (letra do cabeçalho alinhada com a coluna):
+    // em volta de uma bolinha o papel é branco, em volta de uma letra há outras letras.
+    for (const ponta of [0, -1]) {
+      while (col.rows.length > 2) {
+        const r = col.rows.at(ponta);
+        if (fracaoEscura(g, W, H, r.cx, r.cy, 1.4 * R, 2 * R) <= 0.12) break;
+        if (ponta === 0) col.rows.shift(); else col.rows.pop();
+      }
+    }
+    completarPontas(g, W, H, col);
+    // linhas do meio que ficaram estimadas: tenta localizar o contorno real da bolinha
+    col.rows = col.rows.map(r => {
+      const achou = r.found ? null : procurarBolinha(g, W, H, r.cx, r.cy, R, 0.2 * col.pitch);
+      return achou ? { cx: achou.cx, cy: achou.cy, found: true } : r;
+    });
     const rows = col.rows.map(r => {
       let cy = r.cy, score = cellScore(g, W, H, r.cx, cy, R);
       if (!r.found) { // posição estimada: procura a mancha um pouco acima e abaixo
@@ -967,7 +1030,7 @@
     const set = new Set(cbs);
     const out = [];
     for (const cb of cbs) {
-      let el = cb.parentElement;
+      let el = cb.parentElement, achado = null;
       for (let i = 0; i < 7 && el && el !== document.body; i++, el = el.parentElement) {
         let n = 0;
         el.querySelectorAll('input[type="checkbox"]').forEach(x => { if (set.has(x)) n++; });
@@ -975,11 +1038,12 @@
         const t = (el.innerText || el.textContent || '').trim();
         const m = /^(\d{1,4})\b/.exec(t);
         if (m) {
-          const name = t.slice(m[0].length).trim().split('\n')[0].trim();
-          out.push({ num: +m[1], cb, row: el, name });
-          break;
+          const name = t.slice(m[0].length).replace(/^[\s.\-]+/, '').split('\n')[0].trim();
+          if (!achado || name) achado = { num: +m[1], cb, row: el, name };
+          if (name) break; // senão sobe mais um nível para pegar o nome
         }
       }
+      if (achado) out.push(achado);
     }
     return out;
   }
