@@ -2,7 +2,7 @@
 // @name         Leitor de Cartão-Resposta (Prova Fácil)
 // @homepage     https://github.com/wrobh1/leitor-cartao-script
 // @namespace    local.leitor.cartao
-// @version      3.21
+// @version      3.22
 // @updateURL    https://raw.githubusercontent.com/wrobh1/leitor-cartao-script/main/leitor-cartao.user.js
 // @downloadURL  https://raw.githubusercontent.com/wrobh1/leitor-cartao-script/main/leitor-cartao.user.js
 // @description  Lê as bolinhas do cartão-resposta (nominal e não nominal) e da lista de presença e marca/confere/corrige os checkboxes automaticamente.
@@ -1096,6 +1096,7 @@
     const primeiro = Array.from(msg.querySelectorAll('li[data-q],li[data-t]')).find(x => chaveDe(x) === chave);
     if (primeiro && primeiro.closest('#omr-sig')) abrirAssinaturas(true); // o item atual precisa estar visível
     msg.querySelectorAll('li[data-q],li[data-t]').forEach(li => { li.style.background = chaveDe(li) === chave ? '#f5d0fe' : ''; });
+    recolherRevisados();
     const caixa = panel.querySelector('.omr-body');
     if (primeiro && caixa && nav.pos >= 0) {
       const a = primeiro.getBoundingClientRect(), c = caixa.getBoundingClientRect(), topo = c.top + nav.barra.offsetHeight;
@@ -1163,9 +1164,21 @@
     esperaResumo = setTimeout(atualizarResumo, 80);
   }, true);
 
+  // item revisado vira uma linha só; o item atual continua aberto
+  function recolherRevisados() {
+    if (!nav) return;
+    const atual = nav.pos >= 0 ? nav.chaves[nav.pos] : null;
+    msg.querySelectorAll('li[data-q],li[data-t]').forEach(li => {
+      const chave = chaveDe(li), recolher = nav.revisados.has(chave) && chave !== atual;
+      li.classList.toggle('omr-visto', recolher);
+      li.title = recolher ? 'Revisado. Clique para abrir.' : '';
+    });
+  }
+
   function atualizarRevisao() {
     if (!nav) return;
     atualizarResumo();
+    recolherRevisados();
     const total = nav.chaves.length, feitos = nav.revisados.size;
     nav.barra.querySelector('#omr-prog').textContent = feitos === total ? '✅ Todos os ' + total + ' revisados' : feitos + ' de ' + total + ' revisados';
     nav.barra.querySelector('#omr-prog-barra').style.width = (100 * feitos / total) + '%';
@@ -1189,7 +1202,12 @@
   function rotularAvanco() {
     const b = msg.querySelector('#omr-auto');
     if (!b) return;
-    b.textContent = avancarSozinho ? '⏭ Avanço automático: ligado' : '⏸ Avanço automático: desligado';
+    const dica = 'Avanço automático: ' + (avancarSozinho ? 'ligado (clique para desligar)' : 'desligado (clique para ligar)');
+    b.textContent = '⏭';
+    b.title = dica;
+    b.setAttribute('aria-label', dica);
+    b.style.background = avancarSozinho ? '#27225f' : '#fff';
+    b.style.color = avancarSozinho ? '#fff' : '#a3a8c3';
     b.setAttribute('aria-pressed', String(avancarSozinho));
   }
   function avancarDepoisDe(chave) {
@@ -1262,18 +1280,19 @@
     chaves.sort((a, b) => parseInt(a.replace(/\D/g, ''), 10) - parseInt(b.replace(/\D/g, ''), 10));
     const barra = document.createElement('div');
     barra.id = 'omr-nav';
-    barra.style.cssText = 'position:sticky;top:-10px;display:flex;align-items:center;gap:6px;margin:0 0 8px;padding:6px 0;background:#fff;z-index:1';
-    const estilo = 'border:1px solid #c026d3;background:#fdf4ff;color:#86198f;font-weight:700;font-size:12px;padding:7px 10px;border-radius:8px;cursor:pointer';
-    barra.innerHTML = '<button type="button" data-p="-1" style="' + estilo + '">◀ Anterior</button><span style="flex:1;text-align:center;font-size:12px;font-weight:600">' + chaves.length + ' item(ns) para ver</span><button type="button" data-p="1" style="' + estilo + '">Próxima ▶</button>';
+    barra.style.cssText = 'position:sticky;top:-10px;margin:0 0 8px;padding:6px 0 5px;background:#fff;z-index:1';
+    const botaoBarra = (attr, texto, dica, cor) => '<button type="button" ' + attr + ' title="' + dica + '" aria-label="' + dica + '" style="flex:none;width:34px;height:34px;padding:0;border-radius:8px;cursor:pointer;font-weight:700;font-size:14px;' + cor + '">' + texto + '</button>';
+    const roxo = 'border:1px solid #c026d3;background:#fdf4ff;color:#86198f', cinza = 'border:1px solid #c9cce0;background:#fff;color:#27225f';
+    const temPagina = chaves.some(c => c[0] === 't');
+    barra.innerHTML = '<div style="display:flex;align-items:center;gap:5px">' +
+      botaoBarra('data-p="-1"', '◀', 'Item anterior', roxo) +
+      '<div style="flex:1;min-width:0;text-align:center;line-height:1.25"><span style="display:block;font-size:12.5px;font-weight:700">' + chaves.length + (chaves.length > 1 ? ' itens para ver' : ' item para ver') + '</span><div id="omr-prog" style="font-size:11px;color:#555b7a"></div></div>' +
+      botaoBarra('data-p="1"', '▶', 'Próximo item', roxo) +
+      (temPagina ? botaoBarra('id="omr-ampliar"', '🔍', 'Ampliar página', cinza) : '') +
+      botaoBarra('id="omr-auto"', '', 'Avanço automático', cinza) +
+      '</div><div style="height:4px;margin-top:5px;border-radius:99px;background:#ececf5;overflow:hidden"><i id="omr-prog-barra" style="display:block;height:100%;background:#16a34a;width:0"></i></div>';
     msg.insertBefore(barra, msg.firstChild);
     nav = { chaves, pos: -1, barra, res, revisados: new Set(), decisao: new Map() };
-    barra.style.flexWrap = 'wrap';
-    const opcao = 'flex:1;border:1px solid #c9cce0;background:#fff;color:#27225f;font-weight:600;font-size:11.5px;padding:5px 6px;border-radius:7px;cursor:pointer';
-    const temPagina = chaves.some(c => c[0] === 't');
-    barra.insertAdjacentHTML('beforeend', '<div style="flex-basis:100%;display:flex;gap:6px">' +
-      (temPagina ? '<button type="button" id="omr-ampliar" style="' + opcao + '">🔍 Ampliar página</button>' : '') +
-      '<button type="button" id="omr-auto" style="' + opcao + '"></button></div>');
-    barra.insertAdjacentHTML('beforeend', '<div style="flex-basis:100%"><div id="omr-prog" style="font-size:12px;font-weight:600;text-align:center;margin-bottom:3px"></div><div style="height:6px;border-radius:99px;background:#ececf5;overflow:hidden"><i id="omr-prog-barra" style="display:block;height:100%;background:#16a34a;width:0"></i></div></div>');
     msg.querySelectorAll('li[data-q],li[data-t]').forEach(li => {
       const chave = chaveDe(li), caixa = document.createElement('div');
       caixa.className = 'omr-acoes';
@@ -1935,7 +1954,15 @@
     '#omr-panel.omr-compacto .omr-card:not(.open) .omr-sec small,#omr-panel.omr-compacto .omr-card:not(.open) .omr-badge{display:none}' +
     '#omr-panel.omr-compacto .omr-card:not(.open) .omr-ico{width:24px;height:24px}' +
     '#omr-panel.omr-compacto .omr-card:not(.open) .omr-ico svg{width:15px;height:15px}' +
-    '#omr-panel.omr-compacto .omr-card:not(.open) .omr-st b{font-size:12.5px}';
+    '#omr-panel.omr-compacto .omr-card:not(.open) .omr-st b{font-size:12.5px}' +
+    // cabeçalho menor enquanto há resultado
+    '#omr-panel.omr-compacto:not(.omr-mini) .omr-head{padding:7px 12px}' +
+    '#omr-panel.omr-compacto .omr-logo{width:36px;height:36px}' +
+    '#omr-panel.omr-compacto .omr-ht small:last-of-type{display:none}' +
+    // item já revisado: uma linha discreta com ✔
+    '#omr-panel li.omr-visto{list-style:none;margin-left:-14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:#6b7280!important;font-weight:400!important;font-size:11.5px;margin-bottom:3px}' +
+    '#omr-panel li.omr-visto::before{content:"✔ ";color:#15803d;font-weight:700}' +
+    '#omr-panel li.omr-visto > div{display:none!important}';
   panel.appendChild(compacto);
 
   // ---------- GUIA RÁPIDO ----------
@@ -1959,11 +1986,12 @@
     bloco('No resultado', [
       ['Mover o assistente', 'arraste pela faixa azul (ou pelo avatar, quando minimizado). Dois cliques na faixa voltam ao canto.'],
       ['Seções de botões', 'recolhem depois da leitura. Clique no título para abrir de novo.'],
-      ['Anterior / Próxima', 'percorre os itens para revisar.'],
+      ['◀ ▶ Anterior / Próxima', 'percorre os itens para revisar.'],
       ['Clicar em um candidato', 'vai até ele na lista e até a página dele no documento. Se o documento não mostrar a página, ela abre em uma janela.'],
       ['Resumo', 'atualiza as divergências e o total que confere conforme você revisa.'],
-      ['Avanço automático', 'depois de uma decisão, vai para o próximo item pendente. Pode ser desligado.'],
-      ['Ampliar página', 'abre a página em uma janela com zoom e giro. Arraste para percorrer.'],
+      ['⏭ Avanço automático', 'depois de uma decisão, vai para o próximo item pendente. Botão escuro = ligado.'],
+      ['Itens revisados', 'viram uma linha com ✔. Clique para abrir de novo.'],
+      ['🔍 Ampliar página', 'abre a página em uma janela com zoom e giro. Arraste para percorrer.'],
       ['Revisão pendente', 'o assistente pergunta antes de você perder uma revisão começada.'],
       ['Usar o cartão', 'aplica na tela o que foi lido no cartão.'],
       ['Manter a tela', 'deixa a marcação como estava.'],
