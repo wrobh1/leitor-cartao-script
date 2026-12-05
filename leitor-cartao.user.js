@@ -2,7 +2,7 @@
 // @name         Leitor de Cartão-Resposta (Prova Fácil)
 // @homepage     https://github.com/wrobh1/leitor-cartao-script
 // @namespace    local.leitor.cartao
-// @version      3.20
+// @version      3.21
 // @updateURL    https://raw.githubusercontent.com/wrobh1/leitor-cartao-script/main/leitor-cartao.user.js
 // @downloadURL  https://raw.githubusercontent.com/wrobh1/leitor-cartao-script/main/leitor-cartao.user.js
 // @description  Lê as bolinhas do cartão-resposta (nominal e não nominal) e da lista de presença e marca/confere/corrige os checkboxes automaticamente.
@@ -863,7 +863,9 @@
   // ---------- DOCUMENTO: ir até a página e a marcação do candidato ----------
   let locais = null; // { tela, total, porNum } da última leitura da lista de presença
   let docAtual = null; // { num, local, img } em destaque
-  let janela = null; // visualizador próprio, usado quando o documento da tela não mostra a página
+  let janela = null; // visualizador próprio, usado quando o documento da tela não mostra a página ou para ampliar
+  let preferirJanela = false; // o usuário pediu para ampliar: a janela acompanha a navegação
+  let zoomJanela = 1, giroJanela = 0;
 
   const semAssinaturaUrl = u => (u || '').replace(/^http:/, 'https:').split('?')[0];
 
@@ -963,7 +965,7 @@
     const img = imagemDaPagina(local);
     if (img) {
       rolarAte(img, local);
-      if (apareceNaTela(img, local)) {
+      if (apareceNaTela(img, local) && !preferirJanela) {
         docAtual = { num, local, img };
         marcaDoc.querySelector('b').textContent = rotulo;
         if (!marcaDoc.isConnected) document.body.appendChild(marcaDoc);
@@ -977,10 +979,11 @@
     janela = document.createElement('div');
     janela.id = 'omr-pagina';
     janela.style.cssText = 'position:fixed;left:16px;top:16px;bottom:16px;width:min(620px,calc(100vw - 420px));min-width:300px;display:flex;flex-direction:column;z-index:2147483645;background:#fff;border:2px solid #27225f;border-radius:14px;overflow:hidden;box-shadow:0 14px 40px rgba(20,16,56,.4)';
-    janela.innerHTML = '<div style="display:flex;align-items:center;gap:8px;padding:9px 12px;background:#27225f;color:#fff;font:700 13px Segoe UI,Arial,sans-serif"><span style="flex:1"></span><button type="button" style="border:0;background:rgba(255,255,255,.18);color:#fff;font-size:13px;font-weight:700;border-radius:7px;padding:5px 10px;cursor:pointer">✕ Fechar</button></div>' +
-      '<div class="rolagem" style="flex:1;overflow:auto;background:#555"><div class="folha" style="position:relative"><img alt="Página da lista de presença" style="display:block;width:100%;height:auto;max-width:none;margin:0"><div style="position:absolute;display:none;pointer-events:none;border:4px dashed #c026d3;border-radius:8px;background:rgba(192,38,211,.08)"><i style="position:absolute;border:4px solid #c026d3;border-radius:50%"></i></div></div></div>';
+    const bt = (acao, texto, dica) => '<button type="button" data-j="' + acao + '" title="' + dica + '" aria-label="' + dica + '" style="border:0;background:rgba(255,255,255,.18);color:#fff;font:700 13px Segoe UI,Arial,sans-serif;border-radius:7px;padding:5px 10px;cursor:pointer">' + texto + '</button>';
+    janela.innerHTML = '<div style="display:flex;flex-wrap:wrap;align-items:center;gap:6px;padding:9px 12px;background:#27225f;color:#fff;font:700 13px Segoe UI,Arial,sans-serif"><span style="flex:1;min-width:150px"></span>' +
+      bt('menos', '−', 'Afastar') + '<output style="min-width:42px;text-align:center;font-size:12px"></output>' + bt('mais', '+', 'Aproximar') + bt('girar', '↻', 'Girar a página') + bt('ajustar', 'Ajustar', 'Voltar ao tamanho normal') + bt('fechar', '✕ Fechar', 'Fechar a janela') + '</div>' +
+      '<div class="rolagem" style="flex:1;overflow:auto;background:#555;cursor:grab"><div class="folha" style="position:relative;overflow:hidden;margin:0 auto"><div class="giro" style="position:absolute;left:50%;top:50%"><img alt="Página da lista de presença" draggable="false" style="display:block;width:100%;height:auto;max-width:none;margin:0;user-select:none"><div style="position:absolute;display:none;pointer-events:none;border:4px dashed #c026d3;border-radius:8px;background:rgba(192,38,211,.08)"><i style="position:absolute;border:4px solid #c026d3;border-radius:50%"></i></div></div></div></div>';
     janela.querySelector('span').textContent = rotulo + (locais.total ? ' de ' + locais.total : '');
-    janela.querySelector('button').addEventListener('click', limparDocumento);
     // abre por cima da área dos documentos, para não esconder a lista de candidatos
     for (const im of document.querySelectorAll('img.zoomable-image')) {
       if (!im.getClientRects().length) continue;
@@ -989,12 +992,57 @@
       if (larg >= 360) { janela.style.left = esq + 'px'; janela.style.width = larg + 'px'; break; }
     }
     document.body.appendChild(janela);
-    const img = janela.querySelector('img'), quadro = img.nextSibling, rolagem = janela.querySelector('.rolagem');
-    img.addEventListener('load', () => {
-      const g = geometria({ width: img.clientWidth, height: img.clientHeight }, local);
-      desenhar(quadro, g, 0, 0);
-      rolagem.scrollTop = g.topo - rolagem.clientHeight * 0.35;
+    const img = janela.querySelector('img'), giro = img.parentElement, folha = giro.parentElement, rolagem = folha.parentElement, marca = img.nextSibling;
+
+    // redesenha com o zoom e o giro atuais e centraliza no candidato
+    function ajustar() {
+      if (!img.naturalWidth) return;
+      const w = Math.max(200, rolagem.clientWidth) * zoomJanela, h = w * img.naturalHeight / img.naturalWidth;
+      const deitada = giroJanela % 180 !== 0;
+      folha.style.width = (deitada ? h : w) + 'px';
+      folha.style.height = (deitada ? w : h) + 'px';
+      giro.style.width = w + 'px';
+      giro.style.height = h + 'px';
+      giro.style.transform = 'translate(-50%,-50%) rotate(' + giroJanela + 'deg)';
+      const g = geometria({ width: w, height: h }, local);
+      desenhar(marca, g, 0, 0);
+      janela.querySelector('output').textContent = Math.round(zoomJanela * 100) + '%';
+      // com zoom, centraliza na bolinha; sem zoom, na linha inteira
+      const alvo = (zoomJanela > 1 ? marca.firstChild : marca).getBoundingClientRect(), c = rolagem.getBoundingClientRect();
+      rolagem.scrollLeft += alvo.left + alvo.width / 2 - (c.left + rolagem.clientWidth / 2);
+      rolagem.scrollTop += alvo.top + alvo.height / 2 - (c.top + rolagem.clientHeight * 0.45);
+    }
+
+    janela.firstChild.addEventListener('click', e => {
+      const b = e.target.closest('button[data-j]');
+      if (!b) return;
+      const acao = b.getAttribute('data-j');
+      if (acao === 'fechar') { preferirJanela = false; limparDocumento(); return; }
+      if (acao === 'mais') zoomJanela = Math.min(4, zoomJanela + 0.5);
+      if (acao === 'menos') zoomJanela = Math.max(0.5, zoomJanela - 0.5);
+      if (acao === 'girar') giroJanela = (giroJanela + 90) % 360;
+      if (acao === 'ajustar') { zoomJanela = 1; giroJanela = 0; }
+      ajustar();
     });
+    // segurar e arrastar para percorrer a página ampliada
+    let mao = null;
+    rolagem.addEventListener('pointerdown', e => {
+      if (e.button !== 0 || e.pointerType === 'touch') return;
+      mao = { x: e.clientX, y: e.clientY, l: rolagem.scrollLeft, t: rolagem.scrollTop };
+      rolagem.setPointerCapture(e.pointerId);
+      rolagem.style.cursor = 'grabbing';
+      e.preventDefault();
+    });
+    rolagem.addEventListener('pointermove', e => {
+      if (!mao) return;
+      rolagem.scrollLeft = mao.l - (e.clientX - mao.x);
+      rolagem.scrollTop = mao.t - (e.clientY - mao.y);
+    });
+    const largar = () => { mao = null; rolagem.style.cursor = 'grab'; };
+    rolagem.addEventListener('pointerup', largar);
+    rolagem.addEventListener('pointercancel', largar);
+
+    img.addEventListener('load', ajustar);
     img.addEventListener('error', () => { janela && (janela.querySelector('span').textContent = rotulo + ' · não consegui carregar a imagem'); });
     img.src = local.url;
   }
@@ -1035,6 +1083,7 @@
 
   function irPara(pos) {
     if (!nav) return;
+    clearTimeout(proximoAuto);
     const n = nav.chaves.length;
     nav.pos = (pos + n) % n;
     const chave = nav.chaves[nav.pos];
@@ -1047,6 +1096,11 @@
     const primeiro = Array.from(msg.querySelectorAll('li[data-q],li[data-t]')).find(x => chaveDe(x) === chave);
     if (primeiro && primeiro.closest('#omr-sig')) abrirAssinaturas(true); // o item atual precisa estar visível
     msg.querySelectorAll('li[data-q],li[data-t]').forEach(li => { li.style.background = chaveDe(li) === chave ? '#f5d0fe' : ''; });
+    const caixa = panel.querySelector('.omr-body');
+    if (primeiro && caixa && nav.pos >= 0) {
+      const a = primeiro.getBoundingClientRect(), c = caixa.getBoundingClientRect(), topo = c.top + nav.barra.offsetHeight;
+      if (a.top < topo || a.bottom > c.bottom) caixa.scrollTop += a.top - topo - 20;
+    }
     const li = Array.from(msg.querySelectorAll('li[data-q],li[data-t]')).find(x => chaveDe(x) === chave);
     nav.barra.querySelector('span').textContent = (nav.pos + 1) + ' de ' + n + (li ? ' · nº ' + (parseInt(li.textContent.replace(/^\D+/, ''), 10) || '') : '');
   }
@@ -1128,12 +1182,51 @@
     });
   }
 
+  // ---------- avanço automático para o próximo pendente ----------
+  let avancarSozinho = true, proximoAuto = null;
+  try { avancarSozinho = localStorage.getItem('omr-avanco') !== 'nao'; } catch (e) { /* ignora */ }
+  function guardarAvanco() { try { localStorage.setItem('omr-avanco', avancarSozinho ? 'sim' : 'nao'); } catch (e) { /* ignora */ } }
+  function rotularAvanco() {
+    const b = msg.querySelector('#omr-auto');
+    if (!b) return;
+    b.textContent = avancarSozinho ? '⏭ Avanço automático: ligado' : '⏸ Avanço automático: desligado';
+    b.setAttribute('aria-pressed', String(avancarSozinho));
+  }
+  function avancarDepoisDe(chave) {
+    clearTimeout(proximoAuto);
+    if (!avancarSozinho || !nav) return;
+    const atual = nav, i = atual.chaves.indexOf(chave), n = atual.chaves.length;
+    for (let k = 1; k < n; k++) {
+      const pos = (i + k) % n;
+      // pequena pausa para o usuário ver o que acabou de decidir
+      if (!atual.revisados.has(atual.chaves[pos])) { proximoAuto = setTimeout(() => { if (nav === atual) irPara(pos); }, 700); return; }
+    }
+  }
+
+  // ---------- revisão começada e não terminada ----------
+  function pendentesDaRevisao() {
+    return nav && nav.revisados.size > 0 ? nav.chaves.length - nav.revisados.size : 0;
+  }
+  function podeDescartarRevisao() {
+    const n = pendentesDaRevisao();
+    if (!n) return true;
+    return confirm('Você ainda tem ' + n + (n > 1 ? ' itens' : ' item') + ' sem revisar.\n\nSe continuar, o progresso desta revisão será perdido.\n\nContinuar mesmo assim?');
+  }
+  // recarregar ou fechar a aba: o navegador pergunta antes
+  window.addEventListener('beforeunload', e => {
+    if (!pendentesDaRevisao()) return;
+    e.preventDefault();
+    e.returnValue = '';
+  });
+
   function acaoNoItem(li, acao) {
     if (!nav || emAndamento) return;
     const chave = chaveDe(li);
     if (acao === 'revisado') {
-      if (nav.revisados.has(chave)) nav.revisados.delete(chave); else nav.revisados.add(chave);
+      const marcou = !nav.revisados.has(chave);
+      if (marcou) nav.revisados.add(chave); else nav.revisados.delete(chave);
       atualizarRevisao();
+      if (marcou) avancarDepoisDe(chave); else clearTimeout(proximoAuto);
       return;
     }
     const res = nav.res, d = res && res.itens.get(chave);
@@ -1153,10 +1246,13 @@
     nav.decisao.set(chave, acao);
     nav.revisados.add(chave);
     atualizarRevisao();
+    avancarDepoisDe(chave);
   }
 
   function montarNavegacao() {
     nav = null; alvoAtual = null; moldura.style.display = 'none';
+    clearTimeout(proximoAuto);
+    preferirJanela = false;
     limparDocumento();
     const res = resolviveis;
     resolviveis = null; // vale só para o resultado que está sendo montado agora
@@ -1172,6 +1268,11 @@
     msg.insertBefore(barra, msg.firstChild);
     nav = { chaves, pos: -1, barra, res, revisados: new Set(), decisao: new Map() };
     barra.style.flexWrap = 'wrap';
+    const opcao = 'flex:1;border:1px solid #c9cce0;background:#fff;color:#27225f;font-weight:600;font-size:11.5px;padding:5px 6px;border-radius:7px;cursor:pointer';
+    const temPagina = chaves.some(c => c[0] === 't');
+    barra.insertAdjacentHTML('beforeend', '<div style="flex-basis:100%;display:flex;gap:6px">' +
+      (temPagina ? '<button type="button" id="omr-ampliar" style="' + opcao + '">🔍 Ampliar página</button>' : '') +
+      '<button type="button" id="omr-auto" style="' + opcao + '"></button></div>');
     barra.insertAdjacentHTML('beforeend', '<div style="flex-basis:100%"><div id="omr-prog" style="font-size:12px;font-weight:600;text-align:center;margin-bottom:3px"></div><div style="height:6px;border-radius:99px;background:#ececf5;overflow:hidden"><i id="omr-prog-barra" style="display:block;height:100%;background:#16a34a;width:0"></i></div></div>');
     msg.querySelectorAll('li[data-q],li[data-t]').forEach(li => {
       const chave = chaveDe(li), caixa = document.createElement('div');
@@ -1184,10 +1285,19 @@
       caixa.innerHTML = h + botao('revisado', 'Marcar revisado');
       li.appendChild(caixa);
     });
+    rotularAvanco();
     atualizarRevisao();
     barra.addEventListener('click', e => {
       const b = e.target.closest('button');
       if (!b) return;
+      clearTimeout(proximoAuto);
+      if (b.id === 'omr-auto') { avancarSozinho = !avancarSozinho; guardarAvanco(); rotularAvanco(); return; }
+      if (b.id === 'omr-ampliar') {
+        preferirJanela = true;
+        // sem item escolhido ainda: vai para o primeiro candidato da lista de presença
+        irPara(nav.pos >= 0 && nav.chaves[nav.pos][0] === 't' ? nav.pos : nav.chaves.findIndex(c => c[0] === 't'));
+        return;
+      }
       const d = +b.getAttribute('data-p');
       irPara(nav.pos < 0 ? (d > 0 ? 0 : nav.chaves.length - 1) : nav.pos + d);
     });
@@ -1399,7 +1509,7 @@
   }
 
   async function run(fileBlob, modo, nn) {
-    if (emAndamento) return;
+    if (emAndamento || !podeDescartarRevisao()) return;
     emAndamento = true;
     try {
       say('⏳ ' + (modo === 'conferir' ? 'Conferindo o cartão…' : modo === 'corrigir' ? 'Lendo o cartão para corrigir…' : 'Lendo o cartão…'));
@@ -1649,7 +1759,7 @@
   }
 
   async function runPresenca(modo) {
-    if (emAndamento) return;
+    if (emAndamento || !podeDescartarRevisao()) return;
     emAndamento = true;
     try {
       say('⏳ ' + (modo === 'corrigir' ? 'Lendo a lista para corrigir…' : 'Conferindo a lista de presença…'));
@@ -1778,7 +1888,8 @@
     // quem foi mudado à mão depois da correção fica como está
     const voltar = desfazer.itens.filter(d => byNum.get(d.num).cb.checked === d.depois);
     if (!voltar.length) { desfazer = null; atualizarDesfazer(); say('Não há o que desfazer: as marcações já foram alteradas depois da correção.'); return; }
-    if (!confirm('Desfazer a última correção e voltar ' + voltar.length + ' presença(s) ao que eram antes?')) return;
+    const faltam = pendentesDaRevisao();
+    if (!confirm('Desfazer a última correção e voltar ' + voltar.length + ' presença(s) ao que eram antes?' + (faltam ? '\n\nA revisão em andamento (' + faltam + ' sem revisar) será encerrada.' : ''))) return;
     alvos.clear();
     const linhas = voltar.map(d => {
       const it = byNum.get(d.num);
@@ -1795,6 +1906,7 @@
   btnDesfazer.addEventListener('click', desfazerPresenca);
 
   function clearAll() {
+    if (!podeDescartarRevisao()) return;
     const dom = domInfo();
     let n = 0;
     Object.values(dom).forEach(campos => {
@@ -1850,6 +1962,9 @@
       ['Anterior / Próxima', 'percorre os itens para revisar.'],
       ['Clicar em um candidato', 'vai até ele na lista e até a página dele no documento. Se o documento não mostrar a página, ela abre em uma janela.'],
       ['Resumo', 'atualiza as divergências e o total que confere conforme você revisa.'],
+      ['Avanço automático', 'depois de uma decisão, vai para o próximo item pendente. Pode ser desligado.'],
+      ['Ampliar página', 'abre a página em uma janela com zoom e giro. Arraste para percorrer.'],
+      ['Revisão pendente', 'o assistente pergunta antes de você perder uma revisão começada.'],
       ['Usar o cartão', 'aplica na tela o que foi lido no cartão.'],
       ['Manter a tela', 'deixa a marcação como estava.'],
       ['Marcar revisado', 'conta o item no progresso.']]) +
