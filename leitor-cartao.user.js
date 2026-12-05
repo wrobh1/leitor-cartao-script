@@ -2,7 +2,7 @@
 // @name         Leitor de Cartão-Resposta (Prova Fácil)
 // @homepage     https://github.com/wrobh1/leitor-cartao-script
 // @namespace    local.leitor.cartao
-// @version      3.19
+// @version      3.20
 // @updateURL    https://raw.githubusercontent.com/wrobh1/leitor-cartao-script/main/leitor-cartao.user.js
 // @downloadURL  https://raw.githubusercontent.com/wrobh1/leitor-cartao-script/main/leitor-cartao.user.js
 // @description  Lê as bolinhas do cartão-resposta (nominal e não nominal) e da lista de presença e marca/confere/corrige os checkboxes automaticamente.
@@ -1062,8 +1062,56 @@
     b.textContent = rotuloAssinatura(+b.getAttribute('data-n'), abrir);
   }
 
+  // Recalcula o resumo conforme o que está marcado AGORA na tela
+  function atualizarResumo() {
+    const res = nav && nav.res, certas = msg.querySelector('#omr-certas');
+    if (!res || !res.itens.size || !certas || location.href !== res.tela) return;
+    const naTela = new Map(presencaInfo().map(x => [x.num, x]));
+    let resolvidas = 0, mantidas = 0, pendentes = 0;
+    const agora = new Map();
+    for (const [chave, d] of res.itens) {
+      const it = naTela.get(d.num);
+      if (!it || it.name !== d.name) return; // a lista mudou: não mexe nos números
+      const presente = it.cb.checked, igual = presente === d.cartao;
+      agora.set(chave, { presente, igual });
+      if (igual) resolvidas++; else if (nav.revisados.has(chave)) mantidas++; else pendentes++;
+    }
+    certas.textContent = +certas.getAttribute('data-base') + resolvidas;
+    const quadro = msg.querySelector('#omr-resumo').lastElementChild;
+    const restam = mantidas + pendentes;
+    quadro.querySelector('b').textContent = restam;
+    quadro.style.color = restam ? '#1d4ed8' : '#15803d';
+    quadro.style.background = restam ? '#e8f0fe' : '#ecfdf3';
+    const linha = msg.querySelector('#omr-andamento');
+    const mexeu = resolvidas || mantidas;
+    linha.style.display = mexeu ? 'block' : 'none';
+    linha.textContent = resolvidas + (resolvidas === 1 ? ' resolvida' : ' resolvidas') + ' · ' + mantidas + (mantidas === 1 ? ' mantida diferente' : ' mantidas diferentes') + ' · ' + pendentes + (pendentes === 1 ? ' pendente' : ' pendentes');
+    msg.querySelectorAll('li[data-t]').forEach(li => {
+      const chave = chaveDe(li), a = agora.get(chave);
+      if (!a || !li.textContent.includes('| tela:')) return;
+      let nota = li.querySelector('.omr-agora');
+      if (!nota) {
+        nota = document.createElement('div');
+        nota.className = 'omr-agora';
+        li.insertBefore(nota, li.querySelector('.omr-acoes'));
+      }
+      const mostrar = a.igual || nav.revisados.has(chave);
+      nota.style.cssText = 'display:' + (mostrar ? 'block' : 'none') + ';font-size:11.5px;font-weight:600;color:' + (a.igual ? '#15803d' : '#9a3412');
+      nota.textContent = 'Agora na tela: ' + (a.presente ? 'presente' : 'ausente') + (a.igual ? ' ✔ igual ao cartão' : ' (diferente do cartão)');
+    });
+  }
+
+  // marcação feita à mão na tela também atualiza o resumo
+  let esperaResumo = null;
+  document.addEventListener('change', e => {
+    if (!e.target || e.target.type !== 'checkbox') return;
+    clearTimeout(esperaResumo);
+    esperaResumo = setTimeout(atualizarResumo, 80);
+  }, true);
+
   function atualizarRevisao() {
     if (!nav) return;
+    atualizarResumo();
     const total = nav.chaves.length, feitos = nav.revisados.size;
     nav.barra.querySelector('#omr-prog').textContent = feitos === total ? '✅ Todos os ' + total + ' revisados' : feitos + ' de ' + total + ' revisados';
     nav.barra.querySelector('#omr-prog-barra').style.width = (100 * feitos / total) + '%';
@@ -1566,7 +1614,15 @@
     let num = 1;
     if (pages[0].pg > 1) {
       ocupado(null);
-      const v = prompt('A imagem carregada é a página ' + pages[0].pg + '.\nQual é o número do primeiro candidato desta página?\n(é o número que aparece antes do nome, na lista)', String((pages[0].pg - 1) * 9 + 1));
+      // Layout das listas: a página 1 tem 9 candidatos (por causa do quadro de aviso) e as demais, 10
+      let sugestao = (pages[0].pg - 1) * 10;
+      // se esta mesma lista já foi lida inteira nesta tela, usa o número que foi lido de verdade
+      if (locais && locais.tela === location.href) {
+        for (const [n, l] of locais.porNum) {
+          if (l.pg === pages[0].pg && semAssinaturaUrl(l.url) === semAssinaturaUrl(pages[0].url)) { sugestao = n; break; }
+        }
+      }
+      const v = prompt('A imagem carregada é a página ' + pages[0].pg + '.\nQual é o número do primeiro candidato desta página?\n(é o número que aparece antes do nome, na lista)\n\nConfira o número sugerido antes de confirmar.', String(sugestao));
       if (v === null) return null;
       num = parseInt(v, 10);
       if (!(num >= 1)) throw new Error('Número inválido.');
@@ -1662,7 +1718,7 @@
         html = '🛠 Presença: <b>' + corrigidas.length + '</b> alterada(s); ' + certas + ' já estavam certas.<div style="font-size:12px;color:#555">Considerei ' + faixa + '.</div>';
         if (corrigidas.length) html += '<div style="margin-top:6px"><b>Alteradas (em verde):</b></div><ul style="margin:4px 0 0 16px;padding:0">' + corrigidas.map(item).join('') + '</ul>';
       } else {
-        html = (mudar.length ? '🔎' : '✅') + ' Presença: <b>' + certas + '</b> de ' + (certas + mudar.length) + ' conferem com o cartão.<div style="font-size:12px;color:#555">Considerei ' + faixa + '.</div>';
+        html = (mudar.length ? '🔎' : '✅') + ' Presença: <b id="omr-certas" data-base="' + certas + '">' + certas + '</b> de ' + (certas + mudar.length) + ' conferem com o cartão.<div id="omr-andamento" style="display:none;font-size:12px;font-weight:600;color:#27225f"></div><div style="font-size:12px;color:#555">Considerei ' + faixa + '.</div>';
         if (mudar.length) html += '<div style="margin-top:6px"><b>Divergências (em azul na lista):</b></div><ul style="margin:4px 0 0 16px;padding:0">' + mudar.map(item).join('') + '</ul>';
         else html += '<div style="margin-top:6px">Tudo certo: a lista bate com o cartão.</div>';
       }
@@ -1793,6 +1849,7 @@
       ['Seções de botões', 'recolhem depois da leitura. Clique no título para abrir de novo.'],
       ['Anterior / Próxima', 'percorre os itens para revisar.'],
       ['Clicar em um candidato', 'vai até ele na lista e até a página dele no documento. Se o documento não mostrar a página, ela abre em uma janela.'],
+      ['Resumo', 'atualiza as divergências e o total que confere conforme você revisa.'],
       ['Usar o cartão', 'aplica na tela o que foi lido no cartão.'],
       ['Manter a tela', 'deixa a marcação como estava.'],
       ['Marcar revisado', 'conta o item no progresso.']]) +
