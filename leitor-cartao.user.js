@@ -2,7 +2,7 @@
 // @name         Leitor de Cartão-Resposta (Prova Fácil)
 // @homepage     https://github.com/wrobh1/leitor-cartao-script
 // @namespace    local.leitor.cartao
-// @version      3.18
+// @version      3.19
 // @updateURL    https://raw.githubusercontent.com/wrobh1/leitor-cartao-script/main/leitor-cartao.user.js
 // @downloadURL  https://raw.githubusercontent.com/wrobh1/leitor-cartao-script/main/leitor-cartao.user.js
 // @description  Lê as bolinhas do cartão-resposta (nominal e não nominal) e da lista de presença e marca/confere/corrige os checkboxes automaticamente.
@@ -1165,10 +1165,98 @@
     '#omr-panel .omr-balao .p2{width:11px;height:11px;right:20px;bottom:-33px}' +
     '@keyframes omr-surge{from{opacity:0;transform:translateY(8px) scale(.9)}to{opacity:1;transform:none}}' +
     '#omr-panel.omr-mini:hover .omr-balao{display:block;animation:omr-surge .25s ease-out}</style>' +
-    '<b>Olá! 👋</b>Eu sou sua assistente de auditoria.<br>Clique para abrir as opções.<i class="p1"></i><i class="p2"></i>';
+    '<b>Olá! 👋</b>Eu sou sua assistente de auditoria.<br>Clique para abrir as opções.<br><small>Segure e arraste para me mover.</small><i class="p1"></i><i class="p2"></i>';
   panel.appendChild(balao);
 
+  // ---------- ARRASTAR o assistente para qualquer lugar da tela ----------
+  // Aberto: arraste pela faixa azul do topo. Minimizado: arraste o próprio avatar.
+  const CHAVE_POS = 'omr-posicao', PADRAO = { r: 16, b: 16 };
+  let posicao = { ...PADRAO }; // distância até a direita e até a base da janela
+  try {
+    const g = JSON.parse(localStorage.getItem(CHAVE_POS));
+    if (g && Number.isFinite(g.r) && Number.isFinite(g.b)) posicao = { r: g.r, b: g.b };
+  } catch (e) { /* sem armazenamento: começa no canto de sempre */ }
+
+  const estiloArrasto = document.createElement('style');
+  estiloArrasto.textContent = '#omr-panel .omr-head{cursor:move;touch-action:none;user-select:none}' +
+    '#omr-panel.omr-mini{touch-action:none;user-select:none}' +
+    '#omr-panel.omr-arrastando,#omr-panel.omr-arrastando .omr-head{cursor:grabbing!important}' +
+    '#omr-panel.omr-arrastando .omr-balao{display:none!important}' +
+    // balão de pensamento: abre para o lado que tiver espaço
+    '#omr-panel.omr-lado-esq .omr-balao{right:auto;left:62px}' +
+    '#omr-panel.omr-lado-esq .omr-balao .p1{right:auto;left:34px}' +
+    '#omr-panel.omr-lado-esq .omr-balao .p2{right:auto;left:20px}' +
+    '#omr-panel.omr-lado-topo .omr-balao{bottom:auto;top:calc(100% + 34px)}' +
+    '#omr-panel.omr-lado-topo .omr-balao .p1{bottom:auto;top:-21px}' +
+    '#omr-panel.omr-lado-topo .omr-balao .p2{bottom:auto;top:-33px}';
+  panel.appendChild(estiloArrasto);
+
+  // aplica a posição escolhida sem deixar o assistente sair da tela
+  function posicionar() {
+    const L = document.documentElement.clientWidth || window.innerWidth, A = window.innerHeight;
+    const w = panel.offsetWidth, h = panel.offsetHeight;
+    if (!w || !h) return null;
+    const r = Math.min(Math.max(posicao.r, 4), Math.max(4, L - w - 4));
+    const b = Math.min(Math.max(posicao.b, 4), A - h - 4); // se for mais alto que a tela, o topo continua visível
+    panel.style.right = r + 'px';
+    panel.style.bottom = b + 'px';
+    panel.classList.toggle('omr-lado-esq', L - r - w < 260);
+    panel.classList.toggle('omr-lado-topo', A - b - h < 190);
+    return { r, b };
+  }
+
+  function guardarPosicao() {
+    try { localStorage.setItem(CHAVE_POS, JSON.stringify(posicao)); } catch (e) { /* ignora */ }
+  }
+
+  let arrasto = null, acabouDeArrastar = false;
+  panel.addEventListener('pointerdown', e => {
+    acabouDeArrastar = false;
+    if (e.button !== 0) return;
+    if (!panel.classList.contains('omr-mini') && (!e.target.closest('.omr-head') || e.target.closest('button'))) return;
+    arrasto = { id: e.pointerId, x: e.clientX, y: e.clientY, r: parseFloat(panel.style.right) || 0, b: parseFloat(panel.style.bottom) || 0, moveu: false };
+  });
+  window.addEventListener('pointermove', e => {
+    if (!arrasto || e.pointerId !== arrasto.id) return;
+    const dx = e.clientX - arrasto.x, dy = e.clientY - arrasto.y;
+    if (!arrasto.moveu) {
+      if (Math.hypot(dx, dy) < 6) return; // tremida de um clique comum
+      arrasto.moveu = true;
+      panel.classList.add('omr-arrastando');
+      try { panel.setPointerCapture(e.pointerId); } catch (err) { /* ignora */ }
+    }
+    e.preventDefault();
+    posicao = { r: arrasto.r - dx, b: arrasto.b - dy };
+    const real = posicionar();
+    if (real) posicao = real;
+  });
+  function soltar(e) {
+    if (!arrasto || e.pointerId !== arrasto.id) return;
+    if (arrasto.moveu) { acabouDeArrastar = true; guardarPosicao(); }
+    arrasto = null;
+    panel.classList.remove('omr-arrastando');
+  }
+  window.addEventListener('pointerup', soltar);
+  window.addEventListener('pointercancel', soltar);
+  // soltar o avatar depois de arrastar não pode contar como clique (senão abriria o painel)
+  window.addEventListener('click', e => {
+    if (acabouDeArrastar && panel.contains(e.target)) { e.stopPropagation(); e.preventDefault(); }
+    acabouDeArrastar = false;
+  }, true);
+  panel.addEventListener('dragstart', e => e.preventDefault());
+  // dois cliques na faixa azul: volta para o canto inferior direito
+  panel.querySelector('.omr-head').addEventListener('dblclick', e => {
+    if (e.target.closest('button')) return;
+    posicao = { ...PADRAO };
+    posicionar();
+    guardarPosicao();
+  });
+  window.addEventListener('resize', posicionar);
+  // o painel muda de tamanho (abrir, minimizar, resultado): reposiciona para continuar na tela
+  if (typeof ResizeObserver === 'function') new ResizeObserver(() => posicionar()).observe(panel);
+
   setMin(true); // sempre abre minimizado (só o avatar)
+  posicionar();
   minBtn.addEventListener('click', e => { e.stopPropagation(); setMin(true); });
   panel.addEventListener('click', () => { if (panel.classList.contains('omr-mini')) setMin(false); });
   panel.querySelector('#omr-close').addEventListener('click', () => { panel.style.display = 'none'; });
@@ -1701,6 +1789,7 @@
       ['Corrigir', 'ajusta a tela conforme o cartão, após confirmação. Fica bloqueado se a quantidade lida não bater.'],
       ['Desfazer última correção', 'volta as presenças alteradas.']]) +
     bloco('No resultado', [
+      ['Mover o assistente', 'arraste pela faixa azul (ou pelo avatar, quando minimizado). Dois cliques na faixa voltam ao canto.'],
       ['Seções de botões', 'recolhem depois da leitura. Clique no título para abrir de novo.'],
       ['Anterior / Próxima', 'percorre os itens para revisar.'],
       ['Clicar em um candidato', 'vai até ele na lista e até a página dele no documento. Se o documento não mostrar a página, ela abre em uma janela.'],
