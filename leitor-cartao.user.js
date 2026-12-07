@@ -2,7 +2,7 @@
 // @name         Leitor de Cartão-Resposta (Prova Fácil)
 // @homepage     https://github.com/wrobh1/leitor-cartao-script
 // @namespace    local.leitor.cartao
-// @version      3.25
+// @version      3.26
 // @updateURL    https://raw.githubusercontent.com/wrobh1/leitor-cartao-script/main/leitor-cartao.user.js
 // @downloadURL  https://raw.githubusercontent.com/wrobh1/leitor-cartao-script/main/leitor-cartao.user.js
 // @description  Lê as bolinhas do cartão-resposta (nominal e não nominal) e da lista de presença e marca/confere/corrige os checkboxes automaticamente.
@@ -2047,28 +2047,27 @@
   btnRestaurar.addEventListener('click', restaurarGabarito);
 
   /* ---- Leitura do código de barras na imagem do documento (ZXing) ---- */
-  function lerCodigoDeImageData(img, ZX) {
-    const W = img.width, H = img.height, d = img.data;
+  async function lerCodigoDeImageData(img, ZX, limiteMs) {
+    const W = img.width, H = img.height, d = img.data, fim = Date.now() + (limiteMs || 6000);
     const gray = new Uint8ClampedArray(W * H);
     for (let i = 0, j = 0; i < gray.length; i++, j += 4) gray[i] = (d[j] * 299 + d[j + 1] * 587 + d[j + 2] * 114) / 1000;
+    const folga = () => new Promise(ok => setTimeout(ok, 0)); // devolve o controle ao navegador (evita travar a tela)
 
-    const recorte = (g, w, h, x0, y0, x1, y1) => {
+    const recorte = (x0, y0, x1, y1) => {
+      x0 = Math.floor(x0 * W); x1 = Math.ceil(x1 * W); y0 = Math.floor(y0 * H); y1 = Math.ceil(y1 * H);
       const nw = x1 - x0, nh = y1 - y0, o = new Uint8ClampedArray(nw * nh);
-      for (let y = 0; y < nh; y++) o.set(g.subarray((y0 + y) * w + x0, (y0 + y) * w + x1), y * nw);
+      for (let y = 0; y < nh; y++) o.set(gray.subarray((y0 + y) * W + x0, (y0 + y) * W + x1), y * nw);
       return { g: o, w: nw, h: nh };
     };
     const gira = (s, graus) => {
-      if (!graus) return s;
-      const { g, w, h } = s;
-      if (graus === 180) { const o = new Uint8ClampedArray(g.length); for (let i = 0; i < g.length; i++) o[g.length - 1 - i] = g[i]; return { g: o, w, h }; }
-      const o = new Uint8ClampedArray(g.length);
+      const { g, w, h } = s, o = new Uint8ClampedArray(g.length);
+      if (graus === 180) { for (let i = 0; i < g.length; i++) o[g.length - 1 - i] = g[i]; return { g: o, w, h }; }
       for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
-        if (graus === 90) o[x * h + (h - 1 - y)] = g[y * w + x];
-        else o[(w - 1 - x) * h + y] = g[y * w + x];
+        if (graus === 90) o[x * h + (h - 1 - y)] = g[y * w + x]; else o[(w - 1 - x) * h + y] = g[y * w + x];
       }
       return { g: o, w: h, h: w };
     };
-    const dobra = s => { // amplia 2x (vizinho mais próximo) quando a imagem é pequena
+    const dobra = s => {
       const w = s.w * 2, h = s.h * 2, o = new Uint8ClampedArray(w * h);
       for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) o[y * w + x] = s.g[(y >> 1) * s.w + (x >> 1)];
       return { g: o, w, h };
@@ -2076,33 +2075,33 @@
 
     const hints = new Map();
     hints.set(ZX.DecodeHintType.TRY_HARDER, true);
-    hints.set(ZX.DecodeHintType.POSSIBLE_FORMATS, [ZX.BarcodeFormat.CODE_128, ZX.BarcodeFormat.CODE_39, ZX.BarcodeFormat.ITF, ZX.BarcodeFormat.EAN_13, ZX.BarcodeFormat.CODE_93, ZX.BarcodeFormat.CODABAR]);
+    hints.set(ZX.DecodeHintType.POSSIBLE_FORMATS, [ZX.BarcodeFormat.ITF, ZX.BarcodeFormat.CODE_128, ZX.BarcodeFormat.CODE_39, ZX.BarcodeFormat.EAN_13, ZX.BarcodeFormat.CODE_93, ZX.BarcodeFormat.CODABAR]);
     const leitor = new ZX.MultiFormatReader();
     leitor.setHints(hints);
-
-    const tenta = s => {
-      for (const Bin of [ZX.HybridBinarizer, ZX.GlobalHistogramBinarizer]) {
+    const tenta = (s, binarizadores) => {
+      for (const Bin of binarizadores) {
         try {
-          const bmp = new ZX.BinaryBitmap(new Bin(new ZX.RGBLuminanceSource(s.g, s.w, s.h)));
-          const t = String(leitor.decode(bmp).getText() || '').trim();
+          const t = String(leitor.decode(new ZX.BinaryBitmap(new Bin(new ZX.RGBLuminanceSource(s.g, s.w, s.h)))).getText() || '').trim();
           if (t) return t;
         } catch (e) { /* não achou nesta tentativa */ }
       }
       return null;
     };
 
-    const base = { g: gray, w: W, h: H };
-    const regioes = [
-      [0, 0, 1, 0.45], [0, 0, 1, 1], [0, 0.05, 0.75, 0.40], [0, 0.4, 1, 1],
+    // Do mais barato/provável para o mais caro; para no primeiro acerto ou quando o tempo acaba.
+    const H1 = [ZX.HybridBinarizer], H2 = [ZX.HybridBinarizer, ZX.GlobalHistogramBinarizer];
+    const plano = [
+      [0, [0, 0, 1, 0.30], H2], [0, [0, 0, 1, 0.50], H2], [0, [0, 0, 1, 1], H1],
+      [180, [0, 0, 1, 0.50], H1], [180, [0, 0.5, 1, 1], H1], [0, [0, 0.5, 1, 1], H1],
     ];
-    for (const graus of [0, 180, 90, 270]) {
-      for (const [a, b, c, e] of regioes) {
-        let s = recorte(base.g, W, H, Math.floor(a * W), Math.floor(b * H), Math.ceil(c * W), Math.ceil(e * H));
-        s = gira(s, graus);
-        let t = tenta(s);
-        if (!t && s.w < 1400) t = tenta(dobra(s));
-        if (t) return t;
-      }
+    for (const [graus, r, bins] of plano) {
+      if (Date.now() > fim) break;
+      await folga();
+      let s = recorte(...r);
+      if (graus) s = gira(s, graus);
+      let t = tenta(s, bins);
+      if (!t && s.w < 1000 && Date.now() < fim) { await folga(); t = tenta(dobra(s), H1); }
+      if (t) return t;
     }
     return null;
   }
@@ -2191,7 +2190,8 @@
         const u = i.getAttribute('data-zoom-image') || i.currentSrc || i.src;
         if (u) urls.push(u);
       });
-      return Array.from(new Set(urls.map(u => u.replace(/^http:/, 'https:'))));
+      const vistos = new Set();
+      return urls.map(u => u.replace(/^http:/, 'https:')).filter(u => { const k = u.split('?')[0]; if (vistos.has(k)) return false; vistos.add(k); return true; });
     }
 
     async function lerCodigoDaPagina() {
@@ -2201,7 +2201,7 @@
       if (!urls.length) return { sem: true };
       for (const u of urls) {
         try {
-          const cod = lerCodigoDeImageData(await blobToImageData(await fetchBlob(u)), ZX);
+          const cod = await lerCodigoDeImageData(await blobToImageData(await fetchBlob(u)), ZX, 6000);
           if (cod) return { cod };
         } catch (e) { /* tenta a próxima imagem */ }
       }
