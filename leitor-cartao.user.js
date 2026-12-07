@@ -2,7 +2,7 @@
 // @name         Leitor de Cartão-Resposta (Prova Fácil)
 // @homepage     https://github.com/wrobh1/leitor-cartao-script
 // @namespace    local.leitor.cartao
-// @version      3.24
+// @version      3.25
 // @updateURL    https://raw.githubusercontent.com/wrobh1/leitor-cartao-script/main/leitor-cartao.user.js
 // @downloadURL  https://raw.githubusercontent.com/wrobh1/leitor-cartao-script/main/leitor-cartao.user.js
 // @description  Lê as bolinhas do cartão-resposta (nominal e não nominal) e da lista de presença e marca/confere/corrige os checkboxes automaticamente.
@@ -12,6 +12,7 @@
 // @connect      strtec.s3.amazonaws.com
 // @connect      strtec.s3.us-west-2.amazonaws.com
 // @connect      amazonaws.com
+// @require      https://cdn.jsdelivr.net/npm/@zxing/library@0.21.3/umd/index.min.js
 // @run-at       document-idle
 // ==/UserScript==
 
@@ -2045,6 +2046,68 @@
   }
   btnRestaurar.addEventListener('click', restaurarGabarito);
 
+  /* ---- Leitura do código de barras na imagem do documento (ZXing) ---- */
+  function lerCodigoDeImageData(img, ZX) {
+    const W = img.width, H = img.height, d = img.data;
+    const gray = new Uint8ClampedArray(W * H);
+    for (let i = 0, j = 0; i < gray.length; i++, j += 4) gray[i] = (d[j] * 299 + d[j + 1] * 587 + d[j + 2] * 114) / 1000;
+
+    const recorte = (g, w, h, x0, y0, x1, y1) => {
+      const nw = x1 - x0, nh = y1 - y0, o = new Uint8ClampedArray(nw * nh);
+      for (let y = 0; y < nh; y++) o.set(g.subarray((y0 + y) * w + x0, (y0 + y) * w + x1), y * nw);
+      return { g: o, w: nw, h: nh };
+    };
+    const gira = (s, graus) => {
+      if (!graus) return s;
+      const { g, w, h } = s;
+      if (graus === 180) { const o = new Uint8ClampedArray(g.length); for (let i = 0; i < g.length; i++) o[g.length - 1 - i] = g[i]; return { g: o, w, h }; }
+      const o = new Uint8ClampedArray(g.length);
+      for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+        if (graus === 90) o[x * h + (h - 1 - y)] = g[y * w + x];
+        else o[(w - 1 - x) * h + y] = g[y * w + x];
+      }
+      return { g: o, w: h, h: w };
+    };
+    const dobra = s => { // amplia 2x (vizinho mais próximo) quando a imagem é pequena
+      const w = s.w * 2, h = s.h * 2, o = new Uint8ClampedArray(w * h);
+      for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) o[y * w + x] = s.g[(y >> 1) * s.w + (x >> 1)];
+      return { g: o, w, h };
+    };
+
+    const hints = new Map();
+    hints.set(ZX.DecodeHintType.TRY_HARDER, true);
+    hints.set(ZX.DecodeHintType.POSSIBLE_FORMATS, [ZX.BarcodeFormat.CODE_128, ZX.BarcodeFormat.CODE_39, ZX.BarcodeFormat.ITF, ZX.BarcodeFormat.EAN_13, ZX.BarcodeFormat.CODE_93, ZX.BarcodeFormat.CODABAR]);
+    const leitor = new ZX.MultiFormatReader();
+    leitor.setHints(hints);
+
+    const tenta = s => {
+      for (const Bin of [ZX.HybridBinarizer, ZX.GlobalHistogramBinarizer]) {
+        try {
+          const bmp = new ZX.BinaryBitmap(new Bin(new ZX.RGBLuminanceSource(s.g, s.w, s.h)));
+          const t = String(leitor.decode(bmp).getText() || '').trim();
+          if (t) return t;
+        } catch (e) { /* não achou nesta tentativa */ }
+      }
+      return null;
+    };
+
+    const base = { g: gray, w: W, h: H };
+    const regioes = [
+      [0, 0, 1, 0.45], [0, 0, 1, 1], [0, 0.05, 0.75, 0.40], [0, 0.4, 1, 1],
+    ];
+    for (const graus of [0, 180, 90, 270]) {
+      for (const [a, b, c, e] of regioes) {
+        let s = recorte(base.g, W, H, Math.floor(a * W), Math.floor(b * H), Math.ceil(c * W), Math.ceil(e * H));
+        s = gira(s, graus);
+        let t = tenta(s);
+        if (!t && s.w < 1400) t = tenta(dobra(s));
+        if (t) return t;
+      }
+    }
+    return null;
+  }
+
+
   /* =====================================================================
    *  PARTE 3 - VINCULAR CÓDIGO DE BARRAS (quando o sistema não achou na imagem)
    *  Só conduz as telas do próprio sistema: o vínculo é feito pelo botão
@@ -2112,6 +2175,61 @@
       campo.focus();
       set.call(campo, v);
       ['input', 'keyup', 'change'].forEach(t => campo.dispatchEvent(new Event(t, { bubbles: true })));
+    }
+
+    // ---------- leitura automática do código de barras do documento ----------
+    const AUTO_BUSCAR = false; // true = além de preencher, já clica na lupa (por padrão só preenche)
+    const campoDoSistema = () => document.getElementById('search_text') || campoBusca();
+
+    function urlsDaImagem() {
+      const urls = [];
+      document.querySelectorAll('.zoomWindow').forEach(z => {
+        const m = /url\(["']?(.*?)["']?\)/.exec(getComputedStyle(z).backgroundImage || '');
+        if (m && m[1]) urls.push(m[1]);
+      });
+      document.querySelectorAll('img.zoomable-image').forEach(i => {
+        const u = i.getAttribute('data-zoom-image') || i.currentSrc || i.src;
+        if (u) urls.push(u);
+      });
+      return Array.from(new Set(urls.map(u => u.replace(/^http:/, 'https:'))));
+    }
+
+    async function lerCodigoDaPagina() {
+      const ZX = (typeof ZXing !== 'undefined' && ZXing) || window.ZXing;
+      if (!ZX) throw new Error('Biblioteca de leitura não carregada.');
+      const urls = urlsDaImagem();
+      if (!urls.length) return { sem: true };
+      for (const u of urls) {
+        try {
+          const cod = lerCodigoDeImageData(await blobToImageData(await fetchBlob(u)), ZX);
+          if (cod) return { cod };
+        } catch (e) { /* tenta a próxima imagem */ }
+      }
+      return { cod: null };
+    }
+
+    const codigosLidos = {};
+    async function autoLerCodigo(id) {
+      const aviso = t => { const z = corpo.querySelector('#vv-auto'); if (z && montada === id) z.innerHTML = t; };
+      aviso('⏳ Lendo o código de barras do documento…');
+      try {
+        let r = codigosLidos[id] ? { cod: codigosLidos[id] } : null;
+        for (let k = 0; !r && k < 12 && montada === id; k++) {   // espera a imagem aparecer (até ~9 s)
+          const x = await lerCodigoDaPagina();
+          if (x.sem) await new Promise(ok => setTimeout(ok, 750)); else r = x;
+        }
+        if (montada !== id) return;
+        if (!r || !r.cod) { aviso('⚠️ Não consegui ler o código de barras nesta imagem. Digite o código manualmente.'); return; }
+        codigosLidos[id] = r.cod;
+        const ent = corpo.querySelector('#vv-cod');
+        if (ent && !limpo(ent.value)) ent.value = r.cod;
+        const campo = campoDoSistema();
+        if (campo && !limpo(campo.value)) digitar(campo, r.cod);
+        aviso('✅ Código lido: <b>' + esc(r.cod) + '</b> — já preenchido na busca. Confira com o número impresso no documento.');
+        if (AUTO_BUSCAR && fase === 'inicio') buscar();
+      } catch (e) {
+        aviso('⚠️ Não consegui ler o código de barras (' + esc(e.message || e) + '). Digite manualmente.');
+      }
     }
 
     const CHAVES = /documento|aluno|agendamento|s[ée]rie|disciplina|turma|p[áa]gina|matr[íi]cula/i;
@@ -2231,6 +2349,7 @@
       const outros = (s.fila || []).filter(x => x !== id);
       corpo.innerHTML =
         '<div class="vv-t">Digite o código de barras do documento e clique na lupa. O vínculo só é feito quando você confirmar.</div>' +
+        '<div id="vv-auto" class="vv-s"></div>' +
         '<div class="vv-lin"><input id="vv-cod" class="vv-in" type="text" inputmode="numeric" autocomplete="off" placeholder="Código de barras">' +
         '<button id="vv-buscar" class="omr-b main vv-lupa" title="Buscar">' + I_LUPA + '</button></div>' +
         '<div id="vv-res"></div>' +
@@ -2249,7 +2368,7 @@
       });
       const st = lerEstado();
       if (st.busca && st.busca.id === id && recente(st.busca.t)) { ent.value = st.busca.codigo; fase = 'buscando'; }
-      else { fase = 'inicio'; setTimeout(() => ent.focus(), 50); }
+      else { fase = 'inicio'; setTimeout(() => ent.focus(), 50); autoLerCodigo(id); }
       desenhar();
     }
 
