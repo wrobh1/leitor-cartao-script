@@ -2,7 +2,7 @@
 // @name         Leitor de Cartão-Resposta (Prova Fácil)
 // @homepage     https://github.com/wrobh1/leitor-cartao-script
 // @namespace    local.leitor.cartao
-// @version      3.23
+// @version      3.24
 // @updateURL    https://raw.githubusercontent.com/wrobh1/leitor-cartao-script/main/leitor-cartao.user.js
 // @downloadURL  https://raw.githubusercontent.com/wrobh1/leitor-cartao-script/main/leitor-cartao.user.js
 // @description  Lê as bolinhas do cartão-resposta (nominal e não nominal) e da lista de presença e marca/confere/corrige os checkboxes automaticamente.
@@ -2044,6 +2044,307 @@
     say('↩ Gabarito restaurado (' + total + ' marcações de volta).');
   }
   btnRestaurar.addEventListener('click', restaurarGabarito);
+
+  /* =====================================================================
+   *  PARTE 3 - VINCULAR CÓDIGO DE BARRAS (quando o sistema não achou na imagem)
+   *  Só conduz as telas do próprio sistema: o vínculo é feito pelo botão
+   *  "Confirmar" original, e apenas depois do "Sim" do usuário neste painel.
+   * ===================================================================== */
+  (function vincularCodigoDeBarras() {
+    const CH = 'omr-vinc';
+    const lerEstado = () => { try { return JSON.parse(sessionStorage.getItem(CH) || '{}') || {}; } catch (e) { return {}; } };
+    const gravar = o => { try { sessionStorage.setItem(CH, JSON.stringify(o)); } catch (e) { /* ignora */ } };
+    const mudar = f => { const s = lerEstado(); f(s); gravar(s); return s; };
+    const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+    const limpo = s => (s || '').replace(/\s+/g, ' ').trim();
+    const fora = el => !panel.contains(el);
+    const visivel = el => !!(el && el.offsetParent !== null);
+    const plural = (n, a, b) => n + ' ' + (n === 1 ? a : b);
+    const ICO = (d, t) => '<svg viewBox="0 0 24 24" width="' + (t || 20) + '" height="' + (t || 20) + '" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">' + d + '</svg>';
+    const I_BARRAS = ICO('<path d="M4 5v14M7 5v14M11 5v14M14 5v14M18 5v14M21 5v14"/>', 22);
+    const I_LUPA = ICO('<circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/>', 18);
+    const I_SETA = ICO('<path d="m9 6 6 6-6 6"/>', 14);
+
+    // ---------- leitura das telas do sistema ----------
+    const idDoc = () => { const m = /\/linkimage\/([^/?#]+)/.exec(location.pathname); return m ? m[1] : null; };
+    const ehLista = () => /pendencyimagelist/.test(location.pathname);
+
+    function botoesVincular() {
+      return Array.from(document.querySelectorAll('input[type="button"],input[type="submit"],button,a'))
+        .filter(b => fora(b) && /^vincular$/i.test(limpo(b.value || b.textContent)))
+        .map(b => {
+          const alvo = b.getAttribute('onclick') || b.getAttribute('href') || '';
+          const m = /(\/[^'"\s]*linkimage\/)([^/'"?#]+)(\/[^'"\s]*)?/.exec(alvo);
+          return { el: b, id: m ? m[2] : null, modelo: m ? m[1] + '{id}' + (m[3] || '/') : null };
+        });
+    }
+
+    function linhaResumo() {
+      const tr = Array.from(document.querySelectorAll('tr')).find(t => fora(t) &&
+        /c[óo]digo de barras n[ãa]o encontrado/i.test(t.textContent) && t.querySelector('a[href*="pendencyimagelist"]'));
+      if (!tr) return null;
+      const as = Array.from(tr.querySelectorAll('a[href*="pendencyimagelist"]'));
+      const pend = as.find(a => /\/False\//i.test(a.getAttribute('href') || '')) || as[0];
+      return { pend, n: parseInt(limpo(pend.textContent), 10) || 0 };
+    }
+
+    function campoBusca() {
+      const todos = Array.from(document.querySelectorAll('input')).filter(i => fora(i) && visivel(i) && /^(text|search|number|tel|)$/i.test(i.type || ''));
+      return todos.find(i => /barr|code|cod/i.test((i.id || '') + ' ' + (i.name || '') + ' ' + (i.placeholder || ''))) || todos[0] || null;
+    }
+
+    function lupaDe(campo) {
+      const outros = /confirm|cancel|arquiv/i;
+      let el = campo.parentElement;
+      for (let k = 0; el && k < 4; k++, el = el.parentElement) {
+        const icone = el.querySelector('.fa-search,.fa-magnifying-glass,.glyphicon-search,[class*="search"]');
+        const dono = icone && icone.closest('button,a,[type="submit"],[type="button"],.input-group-addon,.input-group-text,span');
+        if (dono && fora(dono) && dono !== campo) return dono;
+        const b = Array.from(el.querySelectorAll('button,[type="submit"],[type="button"]'))
+          .find(x => fora(x) && x !== campo && visivel(x) && !outros.test((x.id || '') + ' ' + limpo(x.value || x.textContent)));
+        if (b) return b;
+      }
+      return null;
+    }
+
+    function digitar(campo, v) {
+      const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+      campo.focus();
+      set.call(campo, v);
+      ['input', 'keyup', 'change'].forEach(t => campo.dispatchEvent(new Event(t, { bubbles: true })));
+    }
+
+    const CHAVES = /documento|aluno|agendamento|s[ée]rie|disciplina|turma|p[áa]gina|matr[íi]cula/i;
+    function lerAluno() {
+      const campos = [];
+      Array.from(document.querySelectorAll('p')).filter(fora).forEach(p => {
+        const st = p.querySelector('strong,b');
+        if (!st) return;
+        const k = limpo(st.textContent).replace(/:$/, '');
+        const v = limpo(p.textContent.replace(st.textContent, ''));
+        if (k && v && k.length < 40 && CHAVES.test(k)) campos.push([k, v]);
+      });
+      const a = campos.find(c => /^aluno$/i.test(c[0]));
+      return { aluno: a ? a[1] : '', campos: campos.filter(c => c !== a) };
+    }
+
+    function avisoDoSistema() {
+      const el = Array.from(document.querySelectorAll('.alert,.toast,.toast-message,.swal2-popup,.noty_body,.bootbox-body,.modal.show .modal-body'))
+        .find(e => fora(e) && visivel(e) && limpo(e.textContent));
+      return el ? limpo(el.textContent).slice(0, 160) : '';
+    }
+
+    // ---------- cartão no painel (mesmo padrão visual das outras seções) ----------
+    const card = document.createElement('div');
+    card.className = 'omr-card';
+    card.id = 'omr-vinc';
+    card.style.display = 'none';
+    card.innerHTML = '<style>' +
+      '#omr-vinc .vv-t{font-size:12.5px;color:#1f2540;margin:2px 0 8px}#omr-vinc .vv-s{font-size:11.5px;color:#6b7194;margin-top:6px}' +
+      '#omr-vinc .vv-lin{display:flex;gap:8px;margin:6px 0 8px}#omr-vinc .vv-in{flex:1;min-width:0;border:1px solid #d9dcec;border-radius:10px;padding:9px 10px;font:13px/1.2 inherit;color:#1f2540;background:#fff}' +
+      '#omr-vinc .vv-in:focus{outline:2px solid #bcb0f0;border-color:#6d3fd1}#omr-vinc .vv-lupa{width:44px;justify-content:center;padding:0}' +
+      '#omr-vinc .vv-box{border:1px solid #e4e6f2;border-radius:12px;padding:10px 12px;margin-top:8px;background:#fff;font-size:12.5px}' +
+      '#omr-vinc .vv-box.ok{border-color:#b7e4c4;background:#f4fbf6}#omr-vinc .vv-box.av{border-color:#fcd9a8;background:#fff8ee}#omr-vinc .vv-box.er{border-color:#f3b9b9;background:#fff5f5}' +
+      '#omr-vinc .vv-nome{font-size:15px;font-weight:700;color:#1f2540;margin:2px 0 4px;word-break:break-word}#omr-vinc .vv-meta{font-size:11.5px;color:#4b5173;line-height:1.5}' +
+      '#omr-vinc .omr-two{margin-top:8px}#omr-vinc .omr-b.cinza{background:#fff;border-color:#d9dcec;color:#4b5173}#omr-vinc .omr-b:disabled{opacity:.55;cursor:default}' +
+      '</style>' +
+      '<div class="omr-sec"><span class="omr-ico">' + I_BARRAS + '</span><span class="omr-st"><b>Vincular código de barras</b><small id="vv-sub">Quando o sistema não lê o código na imagem.</small></span><span class="omr-badge" id="vv-badge" style="display:none"></span>' +
+      '<span class="omr-chev">' + ICO('<path d="m6 9 6 6 6-6"/>', 16) + '</span></div>' +
+      '<div class="omr-secbody"><div id="vv-corpo"></div></div>';
+    panel.querySelector('.omr-card').insertAdjacentElement('beforebegin', card);
+    const corpo = card.querySelector('#vv-corpo');
+    const badge = card.querySelector('#vv-badge');
+    const sub = card.querySelector('#vv-sub');
+
+    function cabecalho(texto, n) {
+      sub.textContent = texto;
+      badge.style.display = n == null ? 'none' : '';
+      if (n != null) badge.textContent = n;
+    }
+    function destacar(el, ligar) {
+      if (!el) return;
+      ['outline', 'outline-offset'].forEach(p => el.style.removeProperty(p));
+      if (ligar) { el.style.setProperty('outline', '3px solid #6d3fd1', 'important'); el.style.setProperty('outline-offset', '2px', 'important'); }
+    }
+    function btn(id, classe, icone, texto) {
+      return '<button id="' + id + '" class="omr-b ' + classe + '">' + icone + '<span>' + texto + '</span></button>';
+    }
+    const recente = t => t && Date.now() - t < 10 * 60 * 1000;
+
+    // ---------- tela 1: resumo do processo ----------
+    function telaResumo(r) {
+      const s = lerEstado();
+      cabecalho('Documentos sem código de barras lido.', r.n);
+      destacar(r.pend, r.n > 0);
+      let h = '';
+      if (!r.n) h += '<div class="vv-box ok">✅ Nenhum documento pendente de código de barras.</div>';
+      else h += '<div class="vv-t">' + plural(r.n, 'documento está', 'documentos estão') + ' sem código de barras identificado. Abra a lista e use <b>Vincular</b> em cada um.</div>' +
+        btn('vv-abrir', 'main row', I_BARRAS, 'Abrir os ' + r.n + ' pendentes') ;
+      if (s.ultimo && recente(s.ultimo.t)) h += '<div class="vv-s">Último vínculo confirmado: <b>' + esc(s.ultimo.aluno || 'documento ' + s.ultimo.id) + '</b></div>';
+      corpo.innerHTML = h;
+      const b = corpo.querySelector('#vv-abrir');
+      if (b) b.addEventListener('click', () => { mudar(e => { e.ativo = true; e.lista = r.pend.href; }); r.pend.click(); });
+    }
+
+    // ---------- tela 2: lista de documentos pendentes ----------
+    function telaLista(bots) {
+      const s = lerEstado();
+      const ids = bots.map(b => b.id).filter(Boolean);
+      const modelo = (bots.find(b => b.modelo) || {}).modelo || s.modelo;
+      mudar(e => { e.fila = ids; e.lista = location.href; if (modelo) e.modelo = modelo; });
+      cabecalho('Sem código de barras nesta lista.', bots.length);
+      destacar(bots[0] && bots[0].el, bots.length > 0);
+      let h = '';
+      if (s.ultimo && recente(s.ultimo.t) && !s.ultimo.visto) {
+        const saiu = s.ultimo.id && !ids.includes(s.ultimo.id);
+        h += saiu
+          ? '<div class="vv-box ok">✅ Vínculo de <b>' + esc(s.ultimo.aluno || 'documento ' + s.ultimo.id) + '</b> concluído — o documento saiu da lista de pendências.</div>'
+          : '<div class="vv-box av">⚠ O documento ' + esc(s.ultimo.id || '') + ' ainda aparece na lista. Abra-o de novo e confira se o vínculo foi concluído.</div>';
+        if (saiu) mudar(e => { e.feitos = (e.feitos || 0) + 1; e.ultimo.visto = true; });
+      }
+      if (!bots.length) {
+        h += '<div class="vv-box ok">✅ Não há mais documentos nesta lista.</div>';
+      } else {
+        h += '<div class="vv-t">' + (s.feitos ? 'Vinculados nesta sessão: <b>' + s.feitos + '</b>. ' : '') + 'Restam <b>' + bots.length + '</b>. Eu abro cada documento e você confere antes de confirmar.</div>' +
+          btn('vv-prox', 'main row', I_BARRAS, s.ativo ? 'Abrir próximo documento' : 'Começar a vincular') ;
+      }
+      corpo.innerHTML = h;
+      const b = corpo.querySelector('#vv-prox');
+      if (b) b.addEventListener('click', () => { mudar(e => { e.ativo = true; }); bots[0].el.click(); });
+    }
+    // Se o usuário clicar no "Vincular" original de qualquer cartão, o fluxo guiado continua daí
+    document.addEventListener('click', ev => {
+      const el = ev.target && ev.target.closest ? ev.target.closest('input[type="button"],input[type="submit"],button,a') : null;
+      if (el && fora(el) && ehLista() && /^vincular$/i.test(limpo(el.value || el.textContent))) mudar(e => { e.ativo = true; e.lista = location.href; });
+    }, true);
+
+    // ---------- tela 3: vincular manualmente ----------
+    let fase = 'inicio'; // inicio | buscando | achou | nao | confirmando | enviado
+    let achado = null, motivoNao = '';
+    let montada = null; // id do documento cuja tela já foi montada
+
+    function montarVincular() {
+      const id = idDoc();
+      montada = id;
+      cabecalho('Digite o código e confira o aluno.');
+      const s = lerEstado();
+      const outros = (s.fila || []).filter(x => x !== id);
+      corpo.innerHTML =
+        '<div class="vv-t">Digite o código de barras do documento e clique na lupa. O vínculo só é feito quando você confirmar.</div>' +
+        '<div class="vv-lin"><input id="vv-cod" class="vv-in" type="text" inputmode="numeric" autocomplete="off" placeholder="Código de barras">' +
+        '<button id="vv-buscar" class="omr-b main vv-lupa" title="Buscar">' + I_LUPA + '</button></div>' +
+        '<div id="vv-res"></div>' +
+        '<div class="omr-two">' + btn('vv-volta', 'cinza row', ICO('<path d="m15 6-6 6 6 6"/>', 16), 'Voltar à lista') +
+        (outros.length && s.modelo ? btn('vv-pula', 'cinza row', I_SETA, 'Pular este') : '<span></span>') + '</div>';
+      const ent = corpo.querySelector('#vv-cod');
+      corpo.querySelector('#vv-buscar').addEventListener('click', buscar);
+      ent.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); buscar(); } });
+      corpo.querySelector('#vv-volta').addEventListener('click', () => { const l = lerEstado().lista; if (l) location.href = l; else history.back(); });
+      const pula = corpo.querySelector('#vv-pula');
+      if (pula) pula.addEventListener('click', () => {
+        const e = lerEstado();
+        const fila = e.fila || [], i = fila.indexOf(id);
+        const prox = fila[i + 1] || fila.find(x => x !== id);
+        if (prox && e.modelo) location.href = e.modelo.replace('{id}', prox);
+      });
+      const st = lerEstado();
+      if (st.busca && st.busca.id === id && recente(st.busca.t)) { ent.value = st.busca.codigo; fase = 'buscando'; }
+      else { fase = 'inicio'; setTimeout(() => ent.focus(), 50); }
+      desenhar();
+    }
+
+    function desenhar() {
+      const z = corpo.querySelector('#vv-res');
+      if (!z) return;
+      const ent = corpo.querySelector('#vv-cod'), bb = corpo.querySelector('#vv-buscar');
+      if (bb) bb.disabled = fase === 'buscando' || fase === 'confirmando';
+      let h = '';
+      if (fase === 'buscando') h = '<div class="vv-box">⏳ Buscando o código no sistema…</div>';
+      else if (fase === 'nao') h = '<div class="vv-box er">❌ <b>Código não encontrado.</b> ' + esc(motivoNao || 'O sistema não retornou nenhum aluno para esse código.') + ' Confira os números e tente de novo.</div>';
+      else if (fase === 'achou' && achado) {
+        h = '<div class="vv-box ok"><div class="vv-meta">Aluno encontrado para este código</div><div class="vv-nome">' + esc(achado.aluno) + '</div>' +
+          '<div class="vv-meta">' + achado.campos.map(c => '<b>' + esc(c[0]) + ':</b> ' + esc(c[1])).join('<br>') + '</div>' +
+          '<div class="vv-s">👀 Compare o nome com o do documento exibido ao lado. Só confirme se for o mesmo aluno.</div></div>' +
+          '<div class="omr-two">' + btn('vv-cancela', 'cinza row', ICO('<path d="M6 6l12 12M18 6 6 18"/>', 16), 'Não é este') + btn('vv-ok', 'green row', ICO('<path d="m5 12 5 5 9-10"/>', 18), 'Confirmar vínculo') + '</div>';
+      } else if (fase === 'confirmando') h = '<div class="vv-box">⏳ Confirmando no sistema… se ele pedir uma confirmação extra, responda nela.</div>';
+      else if (fase === 'enviado') h = '<div class="vv-box ok">✅ Confirmação enviada para o sistema. Aguardando a tela atualizar…</div>' +
+        '<div class="omr-two">' + btn('vv-volta2', 'blue row', ICO('<path d="m15 6-6 6 6 6"/>', 16), 'Voltar à lista') + '<span></span></div>';
+      z.innerHTML = h;
+      const c = z.querySelector('#vv-cancela'), o = z.querySelector('#vv-ok'), v2 = z.querySelector('#vv-volta2');
+      if (c) c.addEventListener('click', cancelar);
+      if (o) o.addEventListener('click', confirmar);
+      if (v2) v2.addEventListener('click', () => { const l = lerEstado().lista; if (l) location.href = l; else history.back(); });
+    }
+
+    function buscar() {
+      const ent = corpo.querySelector('#vv-cod');
+      const codigo = limpo(ent && ent.value);
+      if (!codigo) { fase = 'nao'; motivoNao = 'Digite o código de barras antes de buscar.'; desenhar(); return; }
+      const campo = campoBusca(), lupa = campo && lupaDe(campo);
+      if (!campo || !lupa) { fase = 'nao'; motivoNao = 'Não consegui localizar o campo de busca da página. Use a busca original do sistema.'; desenhar(); return; }
+      mudar(e => { e.busca = { id: idDoc(), codigo, antes: lerAluno().aluno, codAntes: limpo(campo.value), nav: performance.timeOrigin, t: Date.now() }; });
+      fase = 'buscando'; achado = null; desenhar();
+      digitar(campo, codigo);
+      setTimeout(() => lupa.click(), 80);
+    }
+
+    function avaliar() {
+      const b = lerEstado().busca;
+      if (!b || b.id !== idDoc()) { if (fase === 'buscando') fase = 'inicio'; return; }
+      if (!recente(b.t)) { mudar(e => { delete e.busca; }); return; }
+      const recarregou = performance.timeOrigin !== b.nav;
+      const dados = lerAluno();
+      const dec = Date.now() - b.t;
+      if (dec < 900 && !recarregou) return;
+      const mudou = dados.aluno && dados.aluno !== b.antes;
+      const mesmo = b.codAntes === b.codigo;
+      if (dados.aluno && (recarregou || mudou || mesmo)) { achado = dados; fase = 'achou'; desenhar(); return; }
+      if (dec > 8000 || (recarregou && dec > 1500)) { motivoNao = avisoDoSistema(); fase = 'nao'; desenhar(); }
+    }
+
+    function cancelar() {
+      mudar(e => { delete e.busca; });
+      fase = 'inicio'; achado = null;
+      desenhar();
+      const ent = corpo.querySelector('#vv-cod');
+      if (ent) { ent.value = ''; ent.focus(); }
+    }
+
+    function confirmar() {
+      const ok = document.getElementById('confirm');
+      if (!ok || ok.disabled || !achado) { fase = 'nao'; motivoNao = 'O botão Confirmar do sistema não está disponível. Faça a busca de novo.'; desenhar(); return; }
+      const id = idDoc(), aluno = achado.aluno;
+      mudar(e => { e.ultimo = { id, aluno, t: Date.now() }; delete e.busca; });
+      fase = 'confirmando'; desenhar();
+      ok.click();
+      setTimeout(() => { if (idDoc() === id && fase === 'confirmando') { fase = 'enviado'; desenhar(); } }, 4000);
+    }
+
+    // ---------- decide o que mostrar a cada tela ----------
+    let ultimaChave = '';
+    function atualizar() {
+      let tipo = null, dado = null;
+      if (idDoc()) tipo = 'vincular';
+      else if (ehLista()) { const b = botoesVincular(); if (b.length || lerEstado().ativo) { tipo = 'lista'; dado = b; } }
+      else { const r = linhaResumo(); if (r) { tipo = 'resumo'; dado = r; } }
+      if (!tipo) { card.style.display = 'none'; ultimaChave = ''; return; }
+      card.style.display = '';
+      if (tipo === 'vincular') {
+        if (montada !== idDoc() || ultimaChave !== 'vincular') { montarVincular(); if (ultimaChave !== 'vincular') card.classList.add('open'); }
+        ultimaChave = 'vincular';
+        if (fase === 'buscando') avaliar();
+        return;
+      }
+      montada = null;
+      const chave = tipo + '|' + (tipo === 'lista' ? dado.map(b => b.id).join(',') : dado.n);
+      if (chave === ultimaChave) return;
+      if (!ultimaChave.startsWith(tipo)) card.classList.add('open');
+      ultimaChave = chave;
+      if (tipo === 'lista') telaLista(dado); else telaResumo(dado);
+    }
+    atualizar();
+    setInterval(atualizar, 700);
+  })();
 
   // Seções: clique no título para abrir/fechar
   panel.querySelectorAll('.omr-sec').forEach(h => h.addEventListener('click', () => {
