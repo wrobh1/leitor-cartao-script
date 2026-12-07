@@ -2,7 +2,7 @@
 // @name         Leitor de Cartão-Resposta (Prova Fácil)
 // @homepage     https://github.com/wrobh1/leitor-cartao-script
 // @namespace    local.leitor.cartao
-// @version      3.26
+// @version      3.27
 // @updateURL    https://raw.githubusercontent.com/wrobh1/leitor-cartao-script/main/leitor-cartao.user.js
 // @downloadURL  https://raw.githubusercontent.com/wrobh1/leitor-cartao-script/main/leitor-cartao.user.js
 // @description  Lê as bolinhas do cartão-resposta (nominal e não nominal) e da lista de presença e marca/confere/corrige os checkboxes automaticamente.
