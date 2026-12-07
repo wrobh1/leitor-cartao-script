@@ -2,7 +2,7 @@
 // @name         Leitor de Cartão-Resposta (Prova Fácil)
 // @homepage     https://github.com/wrobh1/leitor-cartao-script
 // @namespace    local.leitor.cartao
-// @version      3.28
+// @version      3.29
 // @updateURL    https://raw.githubusercontent.com/wrobh1/leitor-cartao-script/main/leitor-cartao.user.js
 // @downloadURL  https://raw.githubusercontent.com/wrobh1/leitor-cartao-script/main/leitor-cartao.user.js
 // @description  Lê as bolinhas do cartão-resposta (nominal e não nominal) e da lista de presença e marca/confere/corrige os checkboxes automaticamente.
@@ -2284,12 +2284,22 @@
     }
 
     function campoBusca() {
+      const sist = document.getElementById('search_text');
+      if (sist && fora(sist)) return sist;
       const todos = Array.from(document.querySelectorAll('input')).filter(i => fora(i) && visivel(i) && /^(text|search|number|tel|)$/i.test(i.type || ''));
       return todos.find(i => /barr|code|cod/i.test((i.id || '') + ' ' + (i.name || '') + ' ' + (i.placeholder || ''))) || todos[0] || null;
     }
 
     function lupaDe(campo) {
       const outros = /confirm|cancel|arquiv/i;
+      // botão logo ao lado do campo (ex.: <input id="search_text"> seguido da lupa)
+      for (let el = campo, k = 0; el && k < 3; el = el.parentElement, k++) {
+        for (let sib = el.nextElementSibling, n = 0; sib && n < 2; sib = sib.nextElementSibling, n++) {
+          const b = sib.matches('button,a,input[type="button"],input[type="submit"]') ? sib : sib.querySelector('button,a,input[type="button"],input[type="submit"],.fa-search,[class*="search"]');
+          const alvo = b && (b.closest('button,a,input') || b);
+          if (alvo && fora(alvo) && !outros.test((alvo.id || '') + ' ' + limpo(alvo.value || alvo.textContent))) return alvo;
+        }
+      }
       let el = campo.parentElement;
       for (let k = 0; el && k < 4; k++, el = el.parentElement) {
         const icone = el.querySelector('.fa-search,.fa-magnifying-glass,.glyphicon-search,[class*="search"]');
@@ -2546,11 +2556,16 @@
       const codigo = limpo(ent && ent.value);
       if (!codigo) { fase = 'nao'; motivoNao = 'Digite o código de barras antes de buscar.'; desenhar(); return; }
       const campo = campoBusca(), lupa = campo && lupaDe(campo);
-      if (!campo || !lupa) { fase = 'nao'; motivoNao = 'Não consegui localizar o campo de busca da página. Use a busca original do sistema.'; desenhar(); return; }
+      if (!campo) { fase = 'nao'; motivoNao = 'Não consegui localizar o campo de busca da página. Use a busca original do sistema.'; desenhar(); return; }
       mudar(e => { e.busca = { id: idDoc(), codigo, antes: lerAluno().aluno, codAntes: limpo(campo.value), nav: performance.timeOrigin, t: Date.now() }; });
       fase = 'buscando'; achado = null; desenhar();
       digitar(campo, codigo);
-      setTimeout(() => lupa.click(), 80);
+      setTimeout(() => {
+        if (lupa) { lupa.click(); return; }
+        // sem lupa identificada: simula Enter no campo e envia o formulário, se houver
+        ['keydown', 'keypress', 'keyup'].forEach(t => campo.dispatchEvent(new KeyboardEvent(t, { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true })));
+        if (campo.form) { try { campo.form.requestSubmit ? campo.form.requestSubmit() : campo.form.submit(); } catch (e) { /* ignora */ } }
+      }, 80);
     }
 
     function avaliar() {
