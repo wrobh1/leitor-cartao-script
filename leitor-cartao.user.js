@@ -2,7 +2,7 @@
 // @name         Leitor de Cartão-Resposta (Prova Fácil)
 // @homepage     https://github.com/wrobh1/leitor-cartao-script
 // @namespace    local.leitor.cartao
-// @version      3.27
+// @version      3.28
 // @updateURL    https://raw.githubusercontent.com/wrobh1/leitor-cartao-script/main/leitor-cartao.user.js
 // @downloadURL  https://raw.githubusercontent.com/wrobh1/leitor-cartao-script/main/leitor-cartao.user.js
 // @description  Lê as bolinhas do cartão-resposta (nominal e não nominal) e da lista de presença e marca/confere/corrige os checkboxes automaticamente.
@@ -2046,7 +2046,140 @@
   }
   btnRestaurar.addEventListener('click', restaurarGabarito);
 
-  /* ---- Leitura do código de barras na imagem do documento (ZXing) ---- */
+  /* ---- Leitura dos NÚMEROS IMPRESSOS sob o código de barras (sem decodificar as barras) ----
+     Rápido (dezenas de ms): acha a faixa das barras, endireita a leve inclinação, apaga as linhas
+     verticais do scanner (marcando o que ficou escondido como "desconhecido"), separa os dígitos e
+     compara cada um com modelos de dígitos. Só devolve como "seguro" quando todos os dígitos têm
+     boa pontuação e vantagem clara sobre o 2º colocado; do contrário aponta os dígitos incertos. */
+  const OCR_LARG = 1821; // largura de referência da imagem do documento
+  const OCR_MODELOS = [{"g":[6,9],"t":[["08ef806e22e6b8008bd5225ee4bb4ed5115eb8008b6e22e608ef80:0.64","adfb0052ab0000ab0000ab0000ab0000ab0000ab0000ab00cffffe:0.59","7dfe907302d900008c0000c90006d1005e2005e2006e2000effffe:0.62","7dfe904202d700009a0147e303acb100009b00006e6102cabefe90:0.62","000cc0006cc001c5c00954c02c04c0b515d1ceeefd0004c00004c0:0.71","8ffff48a00008a10008fefa11002d900006e00006e6103d9befe80:0.62","05dfd34f4022a70000d6cd91ed32bad7004eb7004e6d21ba08efb1:0.64","fffffd0000a80001f10007b0000e50005f0000c90002f20008c000:0.64","1affa19c11c9b8008b4d44d51bccb2b8008ce5004fbb11bc2bffb2:0.64","1bfe80ab12e6e4007be4007dab23de1adc6d00008a2204f43dfd50:0.64"],["08ee804d10d5a7006bd4004ee4003ed4004ea7006b4d00d508ee80:0.68","adfb0030ab0000ab0000ab0000ab0000ab0000ab0000ab00beffed:0.61","7dee907201c900006d0000ba0006e1005f3005e3005f3000efeeed:0.64","8deea14100c900007b0246d4038ac300006d00004f4001babeee91:0.64","000dd0007bd001c4d00a44d03b04d0c415d1bccdfc0004d00004d0:0.75","9feee39800009810009edfa00001c900005e00005e5001d9beee80:0.64","04ced42e3012a80000e9dea1fd10aae7004fb7004e5d10b907eea0:0.67","deeefd0000c80003f20009c0000e50004e0000a90001f30007d000:0.67","1beea1aa00b9b6007a5d44d42cbbb2d6007bf3004ec900aa2beeb1:0.67","0aee809b01d5e4007ce4007eab00cf1aed9e00007a2102e34ded40:0.67"],["09ee806b00c5b5005be2003de2002ee2003db5005b6c01c508fe80:0.69","05ea009baa00308a00008a00008a00008a00008a00008a00ffffff:0.63","1affb1aa00ba41006c0000b80008c000ba000c90009a0000ffffff:0.65","0affa19b00b931006b0013d500cfa000009b61003eba009b1affb2:0.68","0008c0002dc000c5c00682c00d02c08602c0ddddfc0002c00002c0:0.75","6ffff77900008800009aab707a33c900003e10003eb900aa1bfea1:0.69","06efa04d10a7b60000e6bc80fb11b9f4004ec5004e6c10a908efa0:0.66","ffffff0000890002d1000b50002d0000980000e30002f00004f000:0.66","1beea0a900a8c5007a5c44c42cbbb1c5007cf2004ec8009b2beeb1:0.67","1afe70aa01d5e3006be3006daa01ce1adb7d0000798902e31cfe50:0.67"]]},{"g":[10,16],"t":[["004bffb40004ffeeff500df8007fe04fd0000cf58f800007f9bf500004fcdf305502fddf23ff31fedf22ff21fedf303302fdbf500004fc8f800007f94fd0000cf50df8007fe004ffeeff50004bffb400:0.64","47beff3000effeff30007510ff30000000ff30000000ff30000000ff30000000ff30000000ff30000000ff30000000ff30000000ff30000000ff30000000ff30000000ff30008dddffdddaaffffffffd:0.59","17cefeb500bffedeff80a820006ff30000000bf900000008fa0000000af80000001ff2000000bf80000008fc0000007fd1000005fe1000005fe2000004ff3000004fe3000000dfeccccccadffffffffc:0.62","39cefeb5008ffeceff804510005ff30000000af700000009f70000001ef400288aff70004ffff700001336dfc00000000cf700000005fc00000004fd00000007fc9300006ff6fffddfffb07bdffeb600:0.62","000006ff0000001eff0000009edf000002f5df00000bc0df00004f40df0000bb00df0004f200df000da000df006f4000df00cf8888ef87dffffffffe455555ef54000000df00000000df00000000df00:0.71","5fffffffb05feccccc905fa00000005fa00000005fa00000005fdacb71005ffffffe40362003bff20000000df900000006fd00000004fe00000005fd0000000bfa8300008ff2effddfff607ceffea400:0.62","0008dffc6001dffddfd00bfb1001503fe00000007f70000000af21675100cf3effff60dfeb438ff3dfe00008f9df800002fdbf500000fe9f600001fd5fb00005fb0ef7002ef605ffedffc0004bffd810:0.64","fffffffffddddddddefa0000000bf50000001fe00000008f80000000ef20000005fc0000000bf60000001ff10000006fb0000000cf40000002fe00000009f80000000ff20000006fd0000000bf700000:0.64","007dffd8000bffddffc04ff4003ff58f900008f88f800007f84fc0000bf409fb66bf90008ffff8000bfc77cfc07fb0000af8cf300002fdef200001fecf500004fd8fe3002df80dffddffe1018dffd810:0.64","018dffb4000cffdeff506fe2007fe0bf50000bf5ef100007f8ef000006fbdf200008fc9f90001efd3ff934ddfd07ffffe3fc00157613fa00000007f70000001ef2051002cfa00dfddffd1007cffd8000:0.64"],["003cffc40002ffaaff300cf3003fd03fa00009f48f600005f8af400003fbcf200001fddf100001fedf100001fecf200001fdaf400003fb8f600005f83fa00009f40cf3003fd002ffaaff30003cffc400:0.68","47beff3000ffecff30004100ff30000000ff30000000ff30000000ff30000000ff30000000ff30000000ff30000000ff30000000ff30000000ff30000000ff30000000ff30006aaaffbaa99ffffffffd:0.61","17beffc500cffb9bffa0b710003ef600000008fb00000005fc00000007fb0000000df60000009fc0000007fe1000006ff3000004ff4000003ff5000002ef5000002ef7000000cfe9999998dffffffffe:0.64","39ceffc6008feb9bffb04300003ef500000008f900000007f90000001df4002889ef60005ffffa200000029ff200000008fa00000001fe00000000fe00000004fc6000003ef6ffca9cffa07beffeb500:0.64","000009ff0000002fff000000addf000003f4cf00000dc0cf00006f40cf0000eb00cf0008f200cf001f9000cf009f2000cf00dd8888ef87effffffffe222222df22000000cf00000000cf00000000cf00:0.75","5fffffffe05fd99999805fa00000005fa00000005fa00000005fdbcb70005ffddffe402300008ff30000000afa00000004fe00000002ff00000004fe00000008fb8100005ff5ffcaadff807bdffea400:0.64","0006cffc8000afeaaef007fa0000501fd00000007f70000000bf339a8200df9fedff70eff7003ef4efc00006faef700002fecf600000ff9f700001fe4fa00005fb0df5001df403ffbaefa0003bffd700:0.67","dffffffffd9aaaaaaefa0000000ef40000005fe0000000af90000001ff30000006fd0000000bf60000001ff00000006fa0000000cf50000001ff00000007f90000000cf40000003fe00000009f800000:0.67","008dffd7000cfeaaffa05fd1002ef39f600008f79f500007f75fa0000cf309fa66cf7000affff8001df944afc09f80000af7ef100003fcff000002fddf200004fb8fb0001df61dfeaaffc0018dffd800:0.67","006cffb30009ffabff304fe2004fd0af60000af5df200006f9ef100005fcdf200006fe9f80000cff2ff4008fff06ffeef9fe0028a942fb00000006f70000000cf20500009f800feaaefb0007cffd6000:0.67"],["004cffc40006feaaef500fe1001ee05f700008f49f200003f8cf000001fbde000000fcee000000fdde000000fdde000000fcbf000001fb9f300004f84f700008f30ee1002fd005feaaef40004cffb300:0.69","0008ff200001cfff20004fe5ff20007b10ff20001000ff20000000ff20000000ff20000000ff20000000ff20000000ff20000000ff20000000ff20000000ff20000000ff2000ccccffdcccffffffffff:0.63","007dffd7000cfeaaefb08fb0001df5df300006f924000004fa00000007f70000001ff1000000bf6000001cf9000002df7000003ff5000002ef4000000df40000008f70000000ffdccccccbffffffffff:0.65","005cffc6000afeaaefb04fd1001ef49f400007f712000005f80000000af40000029fc00007ffe7000004abff900000001cf600000001fc35000000eecf200001fd7fc0000af90cfeaaefd1007cffd810:0.68","000001ff00000009ff0000003fef000000cd9f000006f48f00000eb08f00006f208f0001e8008f0009e0008f002f70008f00bf3333af32dffffffffd677777cf760000008f000000008f000000008f00:0.75","0ffffffff21feaaaaaa12fa00000003f900000004f800000004f704530005fbffffe406ffa56bff13850000af900000001fd00000000ef00000000fe9e100003fb7fb1002df50cffccff90008dffc600:0.69","001aefd70002efb9dfb00df4000cf54f900003519f40000000cf10464000ef3efffe30ffe8338ff2ff700008f9ff200002fddf100000febf300001fd7f800005fb1ff2000cf605ffaaefa0003bffd600:0.66","ffffffffffccccccccfe00000006f50000002fb0000000af30000002fa0000000bf20000003fa0000000af30000000fe00000005f80000000af40000000ef00000001fe00000003fc00000004fb00000:0.66","006dffc6000bfc88cfb06fb0000cf59f600007f89f500007f85fa0000bf40bf9349fa000affffa001df7338fd19f700007f8df100002fdff000001fedf200003fd9f900009f81dfb88bfd1007dffd700:0.67","006cffb2000afe9aff406fd0003fe0bf50000af5df100005f9ef100003fbcf200004fc9f80000afd2ff7129efd05ffffe5fc00279613fa00000006f72720000cf26fb0005fb00cfc9bfd10008efe9000:0.67"]]}];
+  const OCR_GRADES = OCR_MODELOS.map(g => ({
+    gw: g.g[0], gh: g.g[1],
+    t: [].concat.apply([], g.t.map(fonte => fonte.map((s, d) => {
+      const [a, b] = s.split(':'); const v = new Float32Array(a.length);
+      for (let i = 0; i < a.length; i++) v[i] = parseInt(a[i], 16) / 15;
+      return { d, v, ar: parseFloat(b) };
+    })))
+  }));
+
+  function lerNumeroImpresso(img) {
+    const t0 = Date.now(), W0 = img.width, H0 = img.height, D = img.data;
+    const R = { ok: false, texto: '', incertos: [], ms: 0 };
+    const fim = r => { R.ms = Date.now() - t0; if (r) R.erro = r; return R; };
+    if (W0 < 500 || H0 < 500) return fim('imagem pequena');
+    // 1) linhas verticais do scanner (colunas escuras na página toda, amostrando linhas)
+    const lin0 = new Uint8Array(W0), cnt = new Int32Array(W0); let amostras = 0;
+    for (let y = 0; y < H0; y += 4) { amostras++; const o = y * W0 * 4 + 1; for (let x = 0; x < W0; x++) if (D[o + x * 4] < 110) cnt[x]++; }
+    for (let x = 0; x < W0; x++) if (cnt[x] > 0.55 * amostras) lin0[x] = 1;
+    // 2) cinza só do topo da página, já na escala de referência (1821 px de largura)
+    const f = Math.abs(W0 - OCR_LARG) / OCR_LARG > 0.06 ? OCR_LARG / W0 : 1;
+    const W = Math.round(W0 * f), H = Math.round(H0 * f), y1 = Math.floor(H * 0.35), x1 = Math.floor(W * 0.75);
+    const lin = new Uint8Array(W);
+    for (let x = 0; x < W; x++) if (lin0[Math.min(W0 - 1, Math.round(x / f))]) for (let k = -2; k <= 2; k++) if (x + k >= 0 && x + k < W) lin[x + k] = 1;
+    const g = new Uint8ClampedArray(W * y1);
+    if (f === 1) { for (let i = 0, j = 0; i < g.length; i++, j += 4) g[i] = (D[j] * 299 + D[j + 1] * 587 + D[j + 2] * 114) / 1000; }
+    else {
+      for (let y = 0; y < y1; y++) { const sy = y / f, y0 = Math.min(H0 - 2, Math.floor(sy)), fy = sy - y0;
+        for (let x = 0; x < W; x++) { const sx = x / f, xx = Math.min(W0 - 2, Math.floor(sx)), fx = sx - xx, a = (y0 * W0 + xx) * 4, b = a + W0 * 4;
+          const l = i => (D[i] * 299 + D[i + 1] * 587 + D[i + 2] * 114) / 1000;
+          g[y * W + x] = (l(a) * (1 - fx) + l(a + 4) * fx) * (1 - fy) + (l(b) * (1 - fx) + l(b + 4) * fx) * fy; } }
+    }
+    // 3) faixa das barras: linhas com muitas transições claro/escuro
+    const tr = new Int32Array(y1); let mx = 0;
+    for (let y = 0; y < y1; y++) { let c = 0; const o = y * W; let p = g[o] < 128; for (let x = 1; x < x1; x++) { if (lin[x]) continue; const q = g[o + x] < 128; if (q !== p) { c++; p = q; } } tr[y] = c; if (c > mx) mx = c; }
+    const TH = Math.max(60, mx * 0.6); let faixa = null;
+    for (let y = 0; y < y1;) { if (tr[y] >= TH) { const s = y; while (y < y1 && tr[y] >= TH) y++; if (!faixa || y - s > faixa.h) faixa = { y: s, h: y - s }; } else y++; }
+    if (!faixa || faixa.h < 12) return fim('sem código de barras');
+    const ya = faixa.y, yb = faixa.y + faixa.h, ct = new Int32Array(x1);
+    for (let y = ya; y < yb; y++) { const o = y * W; let p = g[o] < 128; for (let x = 1; x < x1; x++) { const q = g[o + x] < 128; if (q !== p) { ct[x]++; p = q; } } }
+    const lim = 0.25 * (yb - ya), folgaX = Math.round(W * 0.014); const cl = []; let cur = null;
+    for (let x = 0; x < x1; x++) {
+      if (ct[x] >= lim || (lin[x] && cur)) { if (!cur) cur = { a: x, b: x, n: 0 }; cur.b = x; cur.n += ct[x]; }
+      else if (cur && x - cur.b > folgaX) { cl.push(cur); cur = null; }
+    }
+    if (cur) cl.push(cur);
+    cl.sort((a, b) => b.n - a.n);
+    const C = cl[0]; if (!C || C.b - C.a < W * 0.08) return fim('sem código de barras');
+    const xa = C.a, xb = C.b, w = xb - xa + 1, cx = (xa + xb) / 2;
+    // 4) região de trabalho, coluna das linhas do scanner repetida da vizinha, e inclinação
+    const Y0 = Math.max(0, ya - 30), Y1 = Math.min(y1, yb + Math.round(H * 0.045)), h = Y1 - Y0;
+    if (h < 40) return fim('região curta');
+    const rep = new Uint16Array(W);
+    for (let x = xa; x <= xb; x++) { rep[x] = x; if (lin[x]) { let l = x, r = x; while (l > 0 && lin[l]) l--; while (r < W - 1 && lin[r]) r++; rep[x] = (x - l <= r - x) ? l : r; } }
+    let melhorA = 0, melhorS = -1;
+    for (let a = -0.06; a <= 0.0601; a += 0.005) {
+      const lns = new Float64Array(h);
+      for (let x = xa; x <= xb; x += 2) { const dy = Math.round((x - cx) * a), sx = rep[x]; for (let y = 0; y < h; y++) { const sy = Y0 + y + dy; if (sy >= 0 && sy < y1 && g[sy * W + sx] < 128) lns[y]++; } }
+      let s = 0; for (let y = 1; y < h; y++) { const dd = lns[y] - lns[y - 1]; s += dd * dd; }
+      if (s > melhorS) { melhorS = s; melhorA = a; }
+    }
+    const gr = new Uint8ClampedArray(w * h);
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { let sy = Y0 + y + Math.round((xa + x - cx) * melhorA); sy = sy < 0 ? 0 : sy >= y1 ? y1 - 1 : sy; gr[y * w + x] = g[sy * W + rep[xa + x]]; }
+    // 5) fim das barras e linha de texto logo abaixo
+    const rs = new Int32Array(h); let rmx = 0;
+    for (let y = 0; y < h; y++) { let c = 0; for (let x = 0; x < w; x++) if (gr[y * w + x] < 128) c++; rs[y] = c; if (c > rmx) rmx = c; }
+    let topo = -1; for (let y = 0; y < h; y++) if (rs[y] >= 0.5 * rmx) { topo = y; break; }
+    if (topo < 0) return fim('sem barras');
+    let base = topo; for (let y = topo; y < h; y++) { if (rs[y] >= 0.5 * rmx) base = y; else break; }
+    let t0y = -1; for (let y = base + 1; y < Math.min(h, base + 30); y++) if (rs[y] >= 3 && rs[y] < 0.45 * rmx) { t0y = y; break; }
+    if (t0y < 0) return fim('sem números impressos');
+    let t1y = t0y; for (let y = t0y; y < h; y++) { if (rs[y] >= 2) t1y = y; else if (y - t1y > 3) break; }
+    const sh = t1y - t0y + 1; if (sh < 8 || sh > 60) return fim('altura do texto inválida');
+    // 6) binariza (Otsu) o texto
+    const hist = new Int32Array(256); for (let y = 0; y < sh; y++) for (let x = 0; x < w; x++) hist[gr[(t0y + y) * w + x]]++;
+    let tot = w * sh, soma = 0; for (let i = 0; i < 256; i++) soma += i * hist[i];
+    let sb = 0, wb = 0, mxv = 0, T = 128;
+    for (let i = 0; i < 256; i++) { wb += hist[i]; if (!wb) continue; const wf = tot - wb; if (!wf) break; sb += i * hist[i]; const mb = sb / wb, mf = (soma - sb) / wf, bv = wb * wf * (mb - mf) * (mb - mf); if (bv > mxv) { mxv = bv; T = i; } }
+    const bin = new Uint8Array(w * sh), unk = new Uint8Array(w), cp = new Int32Array(w);
+    for (let x = 0; x < w; x++) if (lin[xa + x]) unk[x] = 1;
+    for (let y = 0; y < sh; y++) for (let x = 0; x < w; x++) { const v = gr[(t0y + y) * w + x] < T ? 1 : 0; bin[y * w + x] = v; cp[x] += v; }
+    // 7) separa os dígitos pela projeção vertical (largos demais = dois colados)
+    let comps = [], c0 = -1;
+    for (let x = 0; x <= w; x++) { const on = x < w && cp[x] > 0; if (on && c0 < 0) c0 = x; else if (!on && c0 >= 0) { comps.push([c0, x - 1]); c0 = -1; } }
+    comps = comps.filter(c => c[1] - c[0] >= 1 || cp[c[0]] >= 3);
+    if (comps.length < 4) return fim('poucos dígitos');
+    const ws = comps.map(c => c[1] - c[0] + 1).sort((a, b) => a - b), med = ws[ws.length >> 1];
+    const cels = [];
+    for (const c of comps) { const ww = c[1] - c[0] + 1, n = Math.max(1, Math.round(ww / med)); if (ww > med * 1.6 && n > 1) for (let k = 0; k < n; k++) cels.push([c[0] + Math.round(k * ww / n), c[0] + Math.round((k + 1) * ww / n) - 1]); else cels.push(c); }
+    // descarta restos de barras (altura bem menor/maior que a dos dígitos)
+    const altC = c => { let a = sh, b = -1; for (let x = c[0]; x <= c[1]; x++) for (let y = 0; y < sh; y++) if (bin[y * w + x]) { if (y < a) a = y; if (y > b) b = y; } return b < 0 ? 0 : b - a + 1; };
+    const alts = cels.map(altC), ordA = alts.slice().sort((p, q) => p - q), mh = ordA[ordA.length >> 1];
+    const cels2 = cels.filter((c, i) => alts[i] >= 0.7 * mh && alts[i] <= 1.4 * mh);
+    cels.length = 0; cels2.forEach(c => cels.push(c));
+    if (cels.length < 6 || cels.length > 24) return fim('quantidade de dígitos inesperada');
+    // 8) reconhece cada dígito (média de duas resoluções de grade)
+    const nota = (G, c, y0, y1_, temU) => {
+      const gw = c[1] - c[0] + 1, gh = y1_ - y0 + 1, N = G.gw * G.gh, o = new Float32Array(N), mk = new Uint8Array(N).fill(1);
+      for (let j = 0; j < G.gh; j++) { const A = y0 + j * gh / G.gh, B = y0 + (j + 1) * gh / G.gh;
+        for (let i = 0; i < G.gw; i++) { const P = c[0] + i * gw / G.gw, Q = c[0] + (i + 1) * gw / G.gw; let s = 0, n = 0, n0 = 0;
+          for (let y = Math.floor(A); y < Math.ceil(B); y++) { const wy = Math.min(y + 1, B) - Math.max(y, A);
+            for (let x = Math.floor(P); x < Math.ceil(Q); x++) { const wx = Math.min(x + 1, Q) - Math.max(x, P), ww = wy * wx; n0 += ww; if (unk[x]) continue; s += bin[y * w + x] * ww; n += ww; } }
+          o[j * G.gw + i] = n ? s / n : 0; if (!n || n < 0.5 * n0) mk[j * G.gw + i] = 0; } }
+      return { o, mk };
+    };
+    const corr = (a, b, mk) => { let ma = 0, mb = 0, n = 0; for (let i = 0; i < a.length; i++) if (mk[i]) { ma += a[i]; mb += b[i]; n++; } if (n < a.length * 0.4) return -1; ma /= n; mb /= n; let s = 0, x = 0, y = 0; for (let i = 0; i < a.length; i++) if (mk[i]) { const p = a[i] - ma, q = b[i] - mb; s += p * q; x += p * p; y += q * q; } return x && y ? s / Math.sqrt(x * y) : 0; };
+    let texto = ''; const inc = []; const detalhes = [];
+    cels.forEach((c, idx) => {
+      let a = sh, b = -1, temU = false;
+      for (let x = c[0]; x <= c[1]; x++) { if (unk[x]) temU = true; for (let y = 0; y < sh; y++) if (bin[y * w + x]) { if (y < a) a = y; if (y > b) b = y; } }
+      if (b < 0) { texto += '?'; inc.push(idx + 1); return; }
+      const ar = (c[1] - c[0] + 1) / (b - a + 1), sc = new Float64Array(10).fill(0);
+      for (const G of OCR_GRADES) {
+        const m = nota(G, c, a, b, temU), melhor = new Float64Array(10).fill(-9);
+        for (const t of G.t) { const s = corr(m.o, t.v, m.mk) - (temU ? 0 : 0.6 * Math.abs(Math.log(ar / t.ar))); if (s > melhor[t.d]) melhor[t.d] = s; }
+        for (let d = 0; d < 10; d++) sc[d] += melhor[d] / OCR_GRADES.length;
+      }
+      const ord = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9].sort((p, q) => sc[q] - sc[p]);
+      const conf = sc[ord[0]], marg = sc[ord[0]] - sc[ord[1]];
+      texto += ord[0]; detalhes.push([+conf.toFixed(2), +marg.toFixed(2)]);
+      if (conf < 0.6 || marg < 0.06) inc.push(idx + 1);
+    });
+    R.texto = texto; R.incertos = inc; R.detalhes = detalhes; R.ang = melhorA;
+    R.ok = inc.length === 0 && /^\d{8,20}$/.test(texto);
+    return fim();
+  }
+
+  /* ---- Reserva (desligada por padrão): decodificação do código de barras na imagem (ZXing) ---- */
   async function lerCodigoDeImageData(img, ZX, limiteMs) {
     const W = img.width, H = img.height, d = img.data, fim = Date.now() + (limiteMs || 6000);
     const gray = new Uint8ClampedArray(W * H);
@@ -2194,18 +2327,24 @@
       return urls.map(u => u.replace(/^http:/, 'https:')).filter(u => { const k = u.split('?')[0]; if (vistos.has(k)) return false; vistos.add(k); return true; });
     }
 
+    const RESERVA_ZXING = false; // true = se nem os números impressos forem lidos, tenta decodificar as barras (mais lento)
     async function lerCodigoDaPagina() {
-      const ZX = (typeof ZXing !== 'undefined' && ZXing) || window.ZXing;
-      if (!ZX) throw new Error('Biblioteca de leitura não carregada.');
       const urls = urlsDaImagem();
       if (!urls.length) return { sem: true };
+      let parcial = null;
       for (const u of urls) {
         try {
-          const cod = await lerCodigoDeImageData(await blobToImageData(await fetchBlob(u)), ZX, 6000);
-          if (cod) return { cod };
+          const img = await blobToImageData(await fetchBlob(u));
+          const r = lerNumeroImpresso(img);                       // 1º: números impressos sob as barras (rápido)
+          if (r.ok) return { cod: r.texto };
+          if (r.texto && r.texto.length >= 8 && r.incertos.length <= 3 && (!parcial || r.incertos.length < parcial.incertos.length)) parcial = r;
+          if (RESERVA_ZXING && !r.texto) {                        // 2º (opcional): barras pela imagem
+            const ZX = (typeof ZXing !== 'undefined' && ZXing) || window.ZXing;
+            if (ZX) { const cod = await lerCodigoDeImageData(img, ZX, 2500); if (cod) return { cod }; }
+          }
         } catch (e) { /* tenta a próxima imagem */ }
       }
-      return { cod: null };
+      return parcial ? { cod: null, parcial } : { cod: null };
     }
 
     const codigosLidos = {};
@@ -2219,13 +2358,20 @@
           if (x.sem) await new Promise(ok => setTimeout(ok, 750)); else r = x;
         }
         if (montada !== id) return;
-        if (!r || !r.cod) { aviso('⚠️ Não consegui ler o código de barras nesta imagem. Digite o código manualmente.'); return; }
+        if (r && !r.cod && r.parcial) {                          // leitura com dígito(s) duvidoso(s): só sugere, não preenche a busca
+          const p = r.parcial, ent = corpo.querySelector('#vv-cod');
+          if (ent && !limpo(ent.value)) { ent.value = p.texto; ent.focus(); ent.select(); }
+          const marcado = p.texto.split('').map((c, i) => p.incertos.indexOf(i + 1) >= 0 ? '<b style="color:#b45309;text-decoration:underline">' + esc(c) + '</b>' : esc(c)).join('');
+          aviso('⚠️ Leitura sem 100% de certeza: <b>' + marcado + '</b> (dígito' + (p.incertos.length > 1 ? 's' : '') + ' ' + p.incertos.join(', ') + ' em destaque). Confira com o número impresso no documento, corrija se precisar e clique na lupa.');
+          return;
+        }
+        if (!r || !r.cod) { aviso('⚠️ Não consegui ler o número impresso do código de barras com segurança. Digite o código manualmente.'); return; }
         codigosLidos[id] = r.cod;
         const ent = corpo.querySelector('#vv-cod');
         if (ent && !limpo(ent.value)) ent.value = r.cod;
         const campo = campoDoSistema();
         if (campo && !limpo(campo.value)) digitar(campo, r.cod);
-        aviso('✅ Código lido: <b>' + esc(r.cod) + '</b> — já preenchido na busca. Confira com o número impresso no documento.');
+        aviso('✅ Número impresso lido: <b>' + esc(r.cod) + '</b> — já preenchido na busca. Confira com o número impresso no documento.');
         if (AUTO_BUSCAR && fase === 'inicio') buscar();
       } catch (e) {
         aviso('⚠️ Não consegui ler o código de barras (' + esc(e.message || e) + '). Digite manualmente.');
