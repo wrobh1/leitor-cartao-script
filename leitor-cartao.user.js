@@ -2,7 +2,7 @@
 // @name         Leitor de Cartão-Resposta (Prova Fácil)
 // @homepage     https://github.com/wrobh1/leitor-cartao-script
 // @namespace    local.leitor.cartao
-// @version      3.30
+// @version      3.31
 // @updateURL    https://raw.githubusercontent.com/wrobh1/leitor-cartao-script/main/leitor-cartao.user.js
 // @downloadURL  https://raw.githubusercontent.com/wrobh1/leitor-cartao-script/main/leitor-cartao.user.js
 // @description  Lê as bolinhas do cartão-resposta (nominal e não nominal) e da lista de presença e marca/confere/corrige os checkboxes automaticamente.
@@ -687,7 +687,20 @@
   }
 
   // Função principal: recebe a imagem (ImageData) e devolve as respostas lidas
+  // Cartão NOMINAL em que algumas linhas saem fracas no escaneamento: se o modo normal leu MENOS
+  // questões do que o sistema tem, tenta de novo reconstruindo a grade completa (mesma lógica do
+  // não nominal, que também pula os cabeçalhos). Só vale se achar mais questões que a 1ª tentativa.
   function analyze(imgData, opts) {
+    opts = opts || {};
+    const r = analyzeBase(imgData, opts);
+    if (!opts.nn && opts.total > 0 && r.ok && r.questions.length < opts.total) {
+      const r2 = analyzeBase(imgData, Object.assign({}, opts, { nn: true }));
+      if (r2.ok && r2.questions.length > r.questions.length) { r2.reconstruida = true; return r2; }
+    }
+    return r;
+  }
+
+  function analyzeBase(imgData, opts) {
     opts = opts || {};
     const W = imgData.width, H = imgData.height, px = imgData.data;
     const g = new Uint8Array(W * H);
