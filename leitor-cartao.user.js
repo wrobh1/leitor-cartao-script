@@ -2,7 +2,7 @@
 // @name         Leitor de Cartão-Resposta (Prova Fácil)
 // @homepage     https://github.com/wrobh1/leitor-cartao-script
 // @namespace    local.leitor.cartao
-// @version      3.31
+// @version      3.32
 // @updateURL    https://raw.githubusercontent.com/wrobh1/leitor-cartao-script/main/leitor-cartao.user.js
 // @downloadURL  https://raw.githubusercontent.com/wrobh1/leitor-cartao-script/main/leitor-cartao.user.js
 // @description  Lê as bolinhas do cartão-resposta (nominal e não nominal) e da lista de presença e marca/confere/corrige os checkboxes automaticamente.
@@ -191,7 +191,13 @@
       const K = colsOfBlock.length;
       if (K < 3 || K > 8) continue;
       const members = sel.filter(c => colsOfBlock.some(col => Math.abs(c.cx - col.mean) <= 0.45 * D));
-      const rowsRaw = seek1D(members.map(c => c.cy), 0.35 * D, Math.max(2, Math.ceil(0.4 * K)));
+      let rowsRaw = seek1D(members.map(c => c.cy), 0.35 * D, Math.max(2, Math.ceil(0.4 * K)));
+      // Cartão de marcas muito claras: quase nenhuma linha tem 2 bolinhas detectadas ao mesmo tempo.
+      // Em vez de descartar o bloco inteiro, aceita linhas com 1 bolinha (só se houver várias linhas).
+      if (rowsRaw.length < 2) {
+        const fraco = seek1D(members.map(c => c.cy), 0.35 * D, 1);
+        if (fraco.length >= 4) rowsRaw = fraco;
+      }
       if (rowsRaw.length < 2) continue;
       const rows = rowsRaw.map(r => {
         cellsN += colsOfBlock.length;
@@ -209,6 +215,35 @@
       blocks.push({ K, rows });
     }
     if (!blocks.length) return null;
+    // Bloco com uma coluna a menos que os outros (ex.: coluna D quase sem tinta detectada):
+    // as marcações naquela coluna seriam lidas como "em branco". Completa pela mesma distância entre colunas.
+    const Kmax = Math.max(...blocks.map(b => b.K));
+    if (blocks.length >= 2 && Kmax >= 4 && Kmax <= 8 && (!Kdom || Kmax === Kdom)) {
+      const med = a => { const b = a.slice().sort((x, y) => x - y); return b[b.length >> 1]; };
+      const passos = [];
+      blocks.forEach(b => { if (b.K === Kmax) { const xs = []; for (let j = 0; j < b.K; j++) xs.push(med(b.rows.map(r => r[j].cx))); for (let j = 1; j < xs.length; j++) passos.push(xs[j] - xs[j - 1]); } });
+      const passoRef = passos.length ? med(passos) : 0;
+      blocks.forEach(b => {
+        while (passoRef && b.K < Kmax && b.K >= 3) {
+          const xs = []; for (let j = 0; j < b.K; j++) xs.push(med(b.rows.map(r => r[j].cx)));
+          const passoB = (xs[xs.length - 1] - xs[0]) / (xs.length - 1);
+          if (Math.abs(passoB - passoRef) > 0.15 * passoRef) break;
+          const xD = xs[xs.length - 1] + passoB, xE = xs[0] - passoB;
+          const evid = x => sel.filter(c => Math.abs(c.cx - x) <= 0.45 * D && b.rows.some(r => Math.abs(c.cy - r[0].cy) <= 0.45 * D)).length;
+          const dir = evid(xE) > evid(xD) ? 'E' : 'D';
+          const xn = dir === 'D' ? xD : xE;
+          b.rows.forEach(r => {
+            const cy = r.reduce((a, c) => a + c.cy, 0) / r.length;
+            let near = null, nd = 1e9;
+            for (const m of sel) { const d = Math.hypot(m.cx - xn, m.cy - cy); if (d < nd) { nd = d; near = m; } }
+            const cel = (near && nd <= 0.5 * D) ? { cx: near.cx, cy: near.cy, found: true } : { cx: xn, cy, found: false };
+            if (cel.found) { total++; }
+            if (dir === 'D') r.push(cel); else r.unshift(cel);
+          });
+          b.K++;
+        }
+      });
+    }
     return { D, blocks, found: total, cells: cellsN };
   }
 
