@@ -2,7 +2,7 @@
 // @name         Leitor de Cartão-Resposta (Prova Fácil)
 // @homepage     https://github.com/wrobh1/leitor-cartao-script
 // @namespace    local.leitor.cartao
-// @version      3.33
+// @version      3.34
 // @updateURL    https://raw.githubusercontent.com/wrobh1/leitor-cartao-script/main/leitor-cartao.user.js
 // @downloadURL  https://raw.githubusercontent.com/wrobh1/leitor-cartao-script/main/leitor-cartao.user.js
 // @description  Lê as bolinhas do cartão-resposta (nominal e não nominal) e da lista de presença e marca/confere/corrige os checkboxes automaticamente.
@@ -724,6 +724,17 @@
       while (col.rows.length > 2) {
         const r = col.rows.at(ponta);
         if (fracaoEscura(g, W, H, r.cx, r.cy, 1.4 * R, 2 * R) <= 0.12) break;
+        if (ponta === 0) col.rows.shift(); else col.rows.pop();
+      }
+    }
+    // Linha das pontas que é só ESTIMADA (a coluna foi "esticada" por cima de um logo, faixa de aviso etc.)
+    // e onde não existe contorno de bolinha de verdade: não é candidato, descarta.
+    for (const ponta of [0, -1]) {
+      while (col.rows.length > 2) {
+        const r = col.rows.at(ponta);
+        if (r.found) break;
+        const achou = procurarBolinha(g, W, H, r.cx, r.cy, R, 0.2 * col.pitch);
+        if (achou) { r.cx = achou.cx; r.cy = achou.cy; r.found = true; break; }
         if (ponta === 0) col.rows.shift(); else col.rows.pop();
       }
     }
