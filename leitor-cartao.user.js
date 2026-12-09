@@ -2,7 +2,7 @@
 // @name         Leitor de Cartão-Resposta (Prova Fácil)
 // @homepage     https://github.com/wrobh1/leitor-cartao-script
 // @namespace    local.leitor.cartao
-// @version      3.29
+// @version      3.30
 // @updateURL    https://raw.githubusercontent.com/wrobh1/leitor-cartao-script/main/leitor-cartao.user.js
 // @downloadURL  https://raw.githubusercontent.com/wrobh1/leitor-cartao-script/main/leitor-cartao.user.js
 // @description  Lê as bolinhas do cartão-resposta (nominal e não nominal) e da lista de presença e marca/confere/corrige os checkboxes automaticamente.
@@ -366,8 +366,11 @@
       let cnt = n;
       if (usaTotal) cnt = bi < nb - 1 ? rpb : lastRows;
       const rows = [];
-      for (let k = 0; k < cnt; k++) {
+      // espaços da grade: se houver cabeçalhos no meio (a cada 5 questões), eles são pulados
+      const espacos = usaTotal ? cnt + Math.ceil(cnt / 3) + 2 : cnt;
+      for (let k = 0; k < espacos && rows.length < cnt; k++) {
         const yk = y0 + k * pitch + off;
+        if (img && cabecalhoPreto(img, xs[0], yk, D)) continue;
         rows.push(xs.map(x => {
           let near = null, nd = 1e9;
           for (const r of b.rows) for (const c of r) {
@@ -383,6 +386,28 @@
     });
     const curto = !!(usaTotal && img && recortarCartaoMenor(blocks, D, img));
     return { D: lat.D, blocks, found: lat.found, cells: lat.cells, curto };
+  }
+
+  // Linha de CABEÇALHO (quadrado preto + letras A B C D que se repete a cada 5 questões em alguns modelos).
+  // O quadrado preto fica à esquerda da 1ª coluna (~1,4 D) e é totalmente sólido; as linhas de questão
+  // só têm o número ali (pouca tinta). Essas linhas ocupam um "espaço" da grade, mas NÃO são questões.
+  function cabecalhoPreto(img, xA, y, D) {
+    const { g, W, H } = img;
+    const half = Math.max(2, Math.round(0.3 * D));
+    let melhor = 0;
+    for (let dy = -0.2; dy <= 0.2001; dy += 0.1) {
+      const cx = xA - 1.4 * D, cy = y + dy * D;
+      let d = 0, c = 0;
+      for (let yy = Math.round(cy - half); yy <= Math.round(cy + half); yy++) {
+        for (let xx = Math.round(cx - half); xx <= Math.round(cx + half); xx++) {
+          if (xx < 0 || yy < 0 || xx >= W || yy >= H) continue;
+          c++;
+          if (g[yy * W + xx] < 120) d++;
+        }
+      }
+      if (c && d / c > melhor) melhor = d / c;
+    }
+    return melhor >= 0.7;
   }
 
   // A linha na altura y tem bolinhas de verdade (e não letras de cabeçalho)?
