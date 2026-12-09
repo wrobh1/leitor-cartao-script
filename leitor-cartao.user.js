@@ -2,7 +2,7 @@
 // @name         Leitor de Cartão-Resposta (Prova Fácil)
 // @homepage     https://github.com/wrobh1/leitor-cartao-script
 // @namespace    local.leitor.cartao
-// @version      3.32
+// @version      3.33
 // @updateURL    https://raw.githubusercontent.com/wrobh1/leitor-cartao-script/main/leitor-cartao.user.js
 // @downloadURL  https://raw.githubusercontent.com/wrobh1/leitor-cartao-script/main/leitor-cartao.user.js
 // @description  Lê as bolinhas do cartão-resposta (nominal e não nominal) e da lista de presença e marca/confere/corrige os checkboxes automaticamente.
@@ -303,6 +303,35 @@
     let bg = bgv.length ? bgv[bgv.length >> 1] : 255;
     bg = Math.min(255, Math.max(150, bg));
     return Math.max(0, (bg - mean) / bg);
+  }
+
+  // Fração do interior da bolinha que está realmente escurecida (distingue marca de verdade, mesmo fraca,
+  // de um pontinho/sujeira solto dentro da bolinha, que tem score baixo mas cobre quase nada).
+  function coberturaEscura(g, W, H, cx, cy, R) {
+    const ri = Math.max(2, R * 0.55);
+    const bgv = [];
+    const r1 = R * 1.25, r2 = R * 1.6;
+    for (let y = Math.floor(cy - r2); y <= Math.ceil(cy + r2); y++) {
+      for (let x = Math.floor(cx - r2); x <= Math.ceil(cx + r2); x++) {
+        if (x < 0 || y < 0 || x >= W || y >= H) continue;
+        const d2 = (x - cx) * (x - cx) + (y - cy) * (y - cy);
+        if (d2 >= r1 * r1 && d2 <= r2 * r2) bgv.push(g[y * W + x]);
+      }
+    }
+    bgv.sort((a, b) => a - b);
+    let bg = bgv.length ? bgv[bgv.length >> 1] : 255;
+    bg = Math.min(255, Math.max(150, bg));
+    let n = 0, c = 0, x0 = 1e9, x1 = -1e9, y0 = 1e9, y1 = -1e9;
+    for (let y = Math.floor(cy - ri); y <= Math.ceil(cy + ri); y++) {
+      for (let x = Math.floor(cx - ri); x <= Math.ceil(cx + ri); x++) {
+        if (x < 0 || y < 0 || x >= W || y >= H) continue;
+        if ((x - cx) * (x - cx) + (y - cy) * (y - cy) > ri * ri) continue;
+        n++;
+        if ((bg - g[y * W + x]) / bg >= 0.2) { c++; if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; }
+      }
+    }
+    const ext = c ? Math.hypot(x1 - x0 + 1, y1 - y0 + 1) / (2 * ri) : 0;
+    return { cob: n ? c / n : 0, ext };
   }
 
   // Acha objetos redondos (candidatos a bolinha) na imagem para uma sensibilidade (ratio)
@@ -766,10 +795,12 @@
           q,
           cells: row,
           scores: row.map(cell => cellScore(g, W, H, cell.cx, cell.cy, R)),
+          cobre: row.map(cell => coberturaEscura(g, W, H, cell.cx, cell.cy, R)),
         });
       }
     }
 
+    const COBERTURA_MIN = 0.25;
     // Limite para considerar "marcada" (se adapta à intensidade do lápis/caneta)
     const rowMax = questions.map(x => Math.max(...x.scores)).sort((a, b) => a - b);
     const ref = rowMax[Math.floor(rowMax.length * 0.7)] || 0;
@@ -783,7 +814,9 @@
     // Toda marca identificada entra em "marked". Se houver mais de uma, ou se a única for fraca,
     // a questão é marcada no gabarito mesmo assim e sinalizada para validação.
     for (const x of questions) {
-      x.marked = x.scores.map((s, i) => (s >= TF ? i : -1)).filter(i => i >= 0);
+      // Pontinho/sujeira solto dentro da bolinha (score baixo e quase nada escurecido) não é marca:
+      // marca fraca de verdade cobre ao menos ~1/4 do interior da bolinha.
+      x.marked = x.scores.map((s, i) => (s >= TF && (s >= T || x.cobre[i].cob >= COBERTURA_MIN) ? i : -1)).filter(i => i >= 0);
       if (!x.marked.length) x.status = 'blank';
       else if (x.marked.length > 1) x.status = 'multi';
       else x.status = x.scores[x.marked[0]] >= T ? 'ok' : 'faint';
